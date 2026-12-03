@@ -34,5 +34,3 @@ margin_mm = 5
 mono_mode = 'text'
 # text モードのしきい値（0〜255。大きいほど薄い線が黒くなる）
 threshold = 160
-# PDFの用紙・向き: auto = PDFのページに合わせる / master = マスタの設定に合わせる
-pdf_layout = 'auto'

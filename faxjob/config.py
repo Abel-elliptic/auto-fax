@@ -65,8 +65,6 @@ def load_settings(path: Path | None) -> Settings:
     opt.pdf_layout = str(r.get("pdf_layout", opt.pdf_layout))
     if opt.mono_mode not in ("text", "photo"):
         raise ValueError(f"render.mono_mode は text/photo のどちらか: {opt.mono_mode}")
-    if opt.pdf_layout not in ("auto", "master"):
-        raise ValueError(f"render.pdf_layout は auto/master のどちらか: {opt.pdf_layout}")
     if opt.dpi not in range(100, 601):
         raise ValueError(f"render.dpi は 100〜600: {opt.dpi}")
     return s

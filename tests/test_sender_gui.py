@@ -37,3 +37,13 @@ def test_check_group_destinations():
     assert check_group_destinations([["", "(Group)", "一斉2", ""]], "一斉2") == []
     assert check_group_destinations([["", "(Group)", "一斉", ""]], "一斉2")
     assert check_group_destinations([["", "(Group)", "一斉2", ""], ["", "x", "y", ""]], "一斉2")
+
+
+def test_main_title_regex_matches_by_run_key():
+    import re
+    from faxjob.sender_gui import main_title_regex
+    rx = main_title_regex("FAX20261203_173000")
+    assert re.search(rx, "ファクス送信の設定／確認：FAX20261203_173000 自社保証会社_マイソク_A.pdf ほか1件")
+    assert re.search(rx, "ファクス送信の設定／確認：FAX20261203_173000 自社保証会社_マイソク_…")  # 後ろが省略されても可
+    assert not re.search(rx, "ファクス送信の設定／確認：FAX 請求書.pdf")                  # 別のジョブの画面は対象外
+    assert not re.search(rx, "*FAX - メモ帳")

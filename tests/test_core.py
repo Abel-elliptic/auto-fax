@@ -6,7 +6,7 @@ from PIL import Image
 
 from faxjob.layout import Paper, fit_center, paper_for_pdf_page
 from faxjob.master import load_master
-from faxjob.render import RenderOptions, render_image
+from faxjob.render import Layout, RenderOptions, render_image
 from faxjob import scanner
 
 MM = 72 / 25.4  # 1mm あたりの pt
@@ -57,9 +57,10 @@ def test_master_validation(tmp_path):
     m = load_master(write_master(tmp_path,
         "請求書,A4,縦,1\n月次報告,a3,横,1\n悪い用紙,B4,縦,1\n悪い向き,A4,ななめ,1\n"
         "請求書,A3,横,1\n停止,A4,縦,0\n,A4,縦,1\n"))
-    assert set(m.entries) == {"請求書", "月次報告"}
-    assert m.entries["月次報告"].paper == Paper("A3", "横")
-    assert m.entries["請求書"].paper == Paper("A4", "縦")  # 重複は先勝ち
+    names = {e.name: e for e in m.entries}
+    assert set(names) == {"請求書", "月次報告"}
+    assert (names["月次報告"].size, names["月次報告"].orientation) == ("A3", "横")
+    assert (names["請求書"].size, names["請求書"].orientation) == ("A4", "縦")  # 重複は先勝ち
     assert len(m.problems) == 4
 
 
@@ -127,7 +128,7 @@ def test_render_image_keeps_aspect_and_paper(tmp_path):
     p = tmp_path / "x.png"
     Image.new("RGB", (400, 200), "black").save(p)
     opt = RenderOptions(dpi=100, margin_mm=0)
-    [page] = render_image(p, Paper("A4", "縦"), opt)
+    [page] = render_image(p, Layout("A4", "縦"), opt)
     assert page.image.mode == "1"
     assert page.image.size == Paper("A4", "縦").px(100)
     bbox = page.image.point(lambda v: 255 - v).getbbox()  # 黒い部分の範囲

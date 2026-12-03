@@ -90,9 +90,33 @@ class GuiResult:
     found_dialog: bool = False
     log: list[str] = field(default_factory=list)
     error: str = ""
+    log_path: Path | None = None        # 指定すると、経過を1行ずつ即座に書き出す（止まった時に原因が分かるように）
 
     def add(self, msg: str) -> None:
-        self.log.append(time.strftime("%H:%M:%S ") + msg)
+        line = time.strftime("%H:%M:%S ") + msg
+        self.log.append(line)
+        if self.log_path is not None:
+            try:
+                with open(self.log_path, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
+
+    def to_dict(self) -> dict:
+        return {"sent": self.sent, "found_dialog": self.found_dialog, "log": self.log, "error": self.error}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "GuiResult":
+        return cls(sent=bool(d.get("sent")), found_dialog=bool(d.get("found_dialog")),
+                   log=list(d.get("log") or []), error=str(d.get("error") or ""))
+
+
+def main_title_regex(key: str) -> str:
+    """送信画面のタイトル「ファクス送信の設定／確認：<文書名>」に合う正規表現。
+
+    文書名の先頭に入れた実行ごとの識別子（日時）だけで照合する（長い文書名が省略表示されても見つけられるように）。
+    """
+    return MAIN_TITLE_RE + r".*[:：].*" + re.escape(key)
 
 
 # ---- Windows 部分 ----
@@ -149,7 +173,7 @@ def _wait_enabled(ctrl, seconds: float = 5.0) -> bool:
 
 
 def operate_dialog(*, mode: str, test_number: str, group_name: str, rehearsal: bool,
-                   timeout: float, pid: int, shot: Path | None) -> GuiResult:
+                   timeout: float, doc_name: str, shot: Path | None, log_path: Path | None = None) -> GuiResult:
     """送信画面が出るのを待ち、宛先を設定して送信（rehearsal=True なら最後に「送信中止」）する。
 
     mode='test'       : 宛先番号欄にテスト番号を入れて「一覧に追加」
@@ -157,17 +181,21 @@ def operate_dialog(*, mode: str, test_number: str, group_name: str, rehearsal: b
     """
     from pywinauto import Desktop
 
-    res = GuiResult()
+    res = GuiResult(log_path=log_path)
+    res.add(f"送信画面を待っています（文書名: {doc_name}、最大{timeout:.0f}秒）")
     desk = Desktop(backend="win32")
-    main_spec = desk.window(title_re=MAIN_TITLE_RE, process=pid, class_name="#32770")
+    main_spec = desk.window(title_re=main_title_regex(doc_name), class_name="#32770")
     try:
         main_spec.wait("exists visible", timeout=timeout)
     except Exception:
         res.error = f"{timeout:.0f}秒待っても「ファクス送信の設定／確認」画面が出ませんでした"
+        res.add(res.error)
         return res
     res.found_dialog = True
     main = main_spec.wrapper_object()
-    res.add(f"送信画面を検出: {main.window_text()}")
+    pid = main.process_id()
+    main_spec = desk.window(handle=main.handle)
+    res.add(f"送信画面を検出: {main.window_text()}（プロセス {pid}）")
 
     def abort(reason: str) -> GuiResult:
         res.error = reason
@@ -232,6 +260,7 @@ def operate_dialog(*, mode: str, test_number: str, group_name: str, rehearsal: b
             time.sleep(1.0)
             picked = _list_rows(_child(book_spec, ID_BOOK_DEST, "SysListView32"))
             res.add(f"宛先表画面の宛先の一覧: {picked}")
+            _snapshot(book_spec.wrapper_object(), shot, res, "address_book")
             p = check_group_destinations(picked, group_name)
             if p:
                 _press(_child(book_spec, ID_BOOK_CANCEL, "Button"))

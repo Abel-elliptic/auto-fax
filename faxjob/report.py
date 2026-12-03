@@ -60,7 +60,7 @@ def write_report(out_dir: Path, results: list[FileResult], master_problems: list
     rows = []
     for r in results:
         c = r.candidate
-        setting = c.entry.paper.label() if c.entry else "—"
+        setting = c.entry.describe() if c.entry else "—"
         out = "、".join(sorted({p.paper.label() for p in r.pages})) or "—"
         reason = e(r.error or c.reason)
         rows.append(f"<tr><td>{e(c.path.name)}</td><td>{e(c.kind or '—')}</td><td>{_tag(c)}</td>"
@@ -79,7 +79,7 @@ def write_report(out_dir: Path, results: list[FileResult], master_problems: list
                 f'{f"<ul class=notes>{notes}</ul>" if notes else ""}</figcaption></figure>')
         sections.append(
             f'<section class="file"><h2>{e(c.path.name)}</h2>'
-            f'<div class="muted">マスタ設定：{e(c.entry.paper.label())} ／ SHA-256：{e(c.sha256[:16])}…</div>'
+            f'<div class="muted">マスタ設定：{e(c.entry.describe())} ／ SHA-256：{e(c.sha256[:16])}…</div>'
             f'<div class="pages">{"".join(figs)}</div></section>')
 
     problems = ""
@@ -92,7 +92,7 @@ def write_report(out_dir: Path, results: list[FileResult], master_problems: list
 <style>{CSS}</style></head><body><main>
 <h1>FAX送信デモ結果</h1>
 <div class="muted">{e(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))} 作成 ／ 送信フォルダ：{e(str(source_dir))} ／ マスタ：{e(str(master_path))}</div>
-<div class="banner">これはデモです。<b>FAXは送信していません。</b>下の画像は、FAXドライバーへ渡す予定の白黒ページ画像です（{opt.dpi}dpi、余白{opt.margin_mm:g}mm、{'文字' if opt.mono_mode == 'text' else '写真'}モード、PDFの用紙：{'PDFのページに合わせる' if opt.pdf_layout == 'auto' else 'マスタに合わせる'}）。</div>
+<div class="banner">これはデモです。<b>FAXは送信していません。</b>下の画像は、FAXドライバーへ渡す予定の白黒ページ画像です（{opt.dpi}dpi、余白{opt.margin_mm:g}mm、{'文字' if opt.mono_mode == 'text' else '写真'}モード。用紙・向き・倍率はマスタの行ごとの指定（「自動」は原稿に合わせる））。</div>
 {problems}
 <div class="stats"><div class="stat"><span class="muted">ファイル数</span><b>{len(results)}</b></div>
 <div class="stat"><span class="muted">送信対象</span><b>{len(send)}</b></div>

@@ -59,26 +59,43 @@ def is_stable(path: Path, wait_seconds: float) -> bool:
     return (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
 
 
-def scan(folder: Path, master: Master, stable_wait: float = 0.0) -> list[Candidate]:
-    files = sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith("."))
-    results: list[Candidate] = []
-    by_stem: dict[str, list[Candidate]] = defaultdict(list)
+SKIP_FOLDER = "フォルダが無い"
 
-    for p in files:
-        kind = KIND_BY_EXT.get(p.suffix.lower())
-        if kind is None:
-            results.append(Candidate(p, None, SKIP_EXT, f"拡張子「{p.suffix or '(なし)'}」は送信しない"))
+
+def scan(default_folder: Path, master: Master, stable_wait: float = 0.0) -> list[Candidate]:
+    """マスタの各行が指すフォルダ（空欄の行は default_folder）を走査して、送信対象を判定する。
+
+    default_folder では、マスタに無いファイルも「未登録」「対象外」として一覧に出す。
+    行ごとに指定した別フォルダ（共有フォルダなど）では、関係ないファイルが多いため、
+    マスタに一致するファイルだけを一覧に出す。
+    """
+    results: list[Candidate] = []
+    by_stem: dict[tuple[str, str], list[Candidate]] = defaultdict(list)
+    default_key = str(default_folder)
+
+    for folder in master.folders(default_folder) or [default_folder]:
+        is_default = str(folder) == default_key
+        if not folder.is_dir():
+            results.append(Candidate(folder, None, SKIP_FOLDER, f"フォルダ「{folder}」がありません（または開けません）"))
             continue
-        entry = master.lookup(p.stem)
-        if entry is None:
-            results.append(Candidate(p, kind, SKIP_UNREGISTERED, f"「{p.stem}」はマスタに登録されていない"))
-            continue
-        c = Candidate(p, kind, SEND, entry=entry)
-        results.append(c)
-        by_stem[normalize_name(p.stem)].append(c)
+        files = sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith((".", "~$")))
+        for p in files:
+            kind = KIND_BY_EXT.get(p.suffix.lower())
+            entry = master.lookup(p.stem, folder, default_folder)
+            if not is_default and entry is None:
+                continue
+            if kind is None:
+                results.append(Candidate(p, None, SKIP_EXT, f"拡張子「{p.suffix or '(なし)'}」は送信しない"))
+                continue
+            if entry is None:
+                results.append(Candidate(p, kind, SKIP_UNREGISTERED, f"「{p.stem}」はマスタに登録されていない"))
+                continue
+            c = Candidate(p, kind, SEND, entry=entry)
+            results.append(c)
+            by_stem[(str(folder), normalize_name(p.stem))].append(c)
 
     # 同名・拡張子違いの整理: PDF > JPEG > PNG。同順位が複数なら判断不能として全部止める。
-    for stem, group in by_stem.items():
+    for _key, group in by_stem.items():
         if len(group) < 2:
             continue
         best = min(PRIORITY[c.kind] for c in group)

@@ -2,6 +2,10 @@
 # 必ず --rehearsal を付けて使う（宛先の設定まで行い「送信中止」で終わる＝送信しない）。
 # --rehearsal 無しで mode=production の送信はプログラム側で拒否される（Step 8 まで無効）。
 
+[folders]
+# 送るファイルの指定表（このファイルと同じ config フォルダの master.csv）
+master_file = 'master.csv'
+
 [print]
 mode = 'production'
 printer_name = 'FAX'
@@ -19,4 +23,3 @@ dpi = 200
 margin_mm = 5
 mono_mode = 'text'
 threshold = 160
-pdf_layout = 'auto'

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .config import load_settings
 from .master import load_master
-from .render import render_file
+from .render import layout_of, render_file
 from .report import FileResult, write_report
 from .scanner import scan
 
@@ -34,18 +34,18 @@ def _render_all(settings, src: Path, master, stable_check: bool, only: str | Non
         r = FileResult(c)
         if c.will_send:
             try:
-                r.pages = render_file(c.path, c.kind, c.entry.paper, settings.render)
+                r.pages = render_file(c.path, c.kind, layout_of(c.entry), settings.render)
             except Exception as exc:  # 壊れたファイル等。送信対象から外す
                 r.error = f"画像化に失敗: {exc}"
                 c.status = "読み込みエラー"
         yield r
 
 
-def input_problems(src: Path, master_path: Path) -> list[str]:
+def input_problems(src: Path | None, master_path: Path) -> list[str]:
     """送信フォルダとマスタCSVがあるかを確かめ、無ければ分かりやすい説明を返す。"""
     hint = "（サンプルで試す場合は  py samples\\make_samples.py  を先に実行して作成）"
     problems = []
-    if not src.is_dir():
+    if src is not None and not src.is_dir():
         problems.append(f"送信フォルダがありません: {src}" + (hint if "samples" in str(src) else ""))
     if not master_path.is_file():
         problems.append(f"マスタCSVがありません: {master_path}")
@@ -57,7 +57,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
     src = Path(args.input) if args.input else settings.send_dir
     master_path = Path(args.master) if args.master else settings.master_path
     out = Path(args.out) if args.out else settings.preview_dir
-    probs = input_problems(src, master_path)
+    probs = input_problems(src if args.input else None, master_path)
     if probs:
         print("\n".join(probs), file=sys.stderr)
         return 2
@@ -98,26 +98,137 @@ def _print_installed_printers() -> None:
         print(f"（プリンター一覧を取得できません: {exc}）", file=sys.stderr)
 
 
-def _start_dialog_operator(settings, rehearsal: bool, stem: str, box: dict):
-    """FAXドライバーの送信画面を別スレッドで待ち受けて操作する（印刷処理は画面が閉じるまで止まるため）。"""
-    import os
-    import threading
+def _start_dialog_process(settings, rehearsal: bool, doc_name: str, work: Path):
+    """FAXドライバーの送信画面を「別プロセス」で待ち受けて操作する。
+
+    印刷の呼び出し（StartDoc）は送信画面が閉じるまで戻らず、その間は同じプロセスの他の処理が動けない
+    ことがあるため（実機で確認）、操作役は別の Python プロセスとして起動する。
+    """
+    import subprocess
+
+    result = work / "dialog_result.json"
+    log = work / "dialog_log.txt"
+    cmd = [sys.executable, "-m", "faxjob", "dialog-operator",
+           "--mode", settings.mode, "--test-number", settings.fax_test_number,
+           "--group", settings.fax_group_name, "--timeout", str(settings.fax_dialog_timeout),
+           "--doc-name", doc_name, "--shot", str(work / "screen.png"),
+           "--result", str(result), "--log", str(log)]
+    if rehearsal:
+        cmd.append("--rehearsal")
+    proc = subprocess.Popen(cmd)
+    return proc, result, log
+
+
+def _read_dialog_result(proc, result: Path, log: Path, timeout: float):
+    from .sender_gui import GuiResult
+    import json
+
+    try:
+        proc.wait(timeout=timeout)
+    except Exception:
+        proc.kill()
+    if result.exists():
+        return GuiResult.from_dict(json.loads(result.read_text(encoding="utf-8")))
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return GuiResult(log=lines, error="送信画面の操作役から結果が返りませんでした（経過は上の記録を参照）")
+
+
+def _renumber(pages):
+    """複数ファイルのページを1つのFAXにまとめるため、通し番号を振り直す。"""
+    from dataclasses import replace
+
+    return [replace(p, number=i + 1) for i, p in enumerate(pages)]
+
+
+def _send_fax_combined(args, settings, printer: str, driver: str, results) -> int:
+    """該当ファイルをすべて1つのFAX（1回の送信）にまとめる。テストは --rehearsal で送信中止まで。"""
     from datetime import datetime
 
-    from .sender_gui import operate_dialog
+    from . import history
+    from .printer_win import CONFIRM_WORD, fax_request_problems, print_pages
 
-    shot_dir = settings.preview_dir.parent / "fax_gui"
-    shot_dir.mkdir(parents=True, exist_ok=True)
-    shot = shot_dir / f"{datetime.now():%Y%m%d_%H%M%S}_{stem}.png"
+    summary: list[str] = [f"プリンター: {printer}（ドライバー: {driver}）", ""]
+    files = [r for r in results if r.pages]
+    for r in results:
+        if not r.pages:
+            c = r.candidate
+            summary.append(f"[送らない] {c.path.name}: {r.error or c.status + ' ' + c.reason}")
+    if not files:
+        summary.append("送るファイルがありません")
+        print("\n".join(summary))
+        return 1
 
-    def run():
-        box["result"] = operate_dialog(
-            mode=settings.mode, test_number=settings.fax_test_number, group_name=settings.fax_group_name,
-            rehearsal=rehearsal, timeout=settings.fax_dialog_timeout, pid=os.getpid(), shot=shot)
+    pages = _renumber([p for r in files for p in r.pages])
+    if not args.rehearsal:
+        probs = fax_request_problems(args.only, len(pages), args.max_pages)
+        if probs:
+            print("\n".join(summary + probs), file=sys.stderr)
+            return 3
 
-    th = threading.Thread(target=run, name="fax-dialog", daemon=True)
-    th.start()
-    return th
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    work = settings.preview_dir.parent / "fax_gui" / stamp
+    work.mkdir(parents=True, exist_ok=True)
+    # 送る予定のページ画像を保存（共有・確認用）
+    for p in pages:
+        p.image.save(work / f"page{p.number:02d}.png", optimize=True)
+
+    first = files[0].candidate.path.name
+    key = f"FAX{stamp}"   # 送信画面のタイトルからこの実行の画面を見分けるための識別子
+    doc_name = f"{key} {first}" + (f" ほか{len(files) - 1}件" if len(files) > 1 else "")
+    dest = settings.fax_test_number if settings.mode == "test" else settings.fax_group_name
+    print("\n=== FAX送信の確認 ===")
+    print(f"プリンター: {printer}")
+    print(f"宛先      : {'テスト番号 ' if settings.mode == 'test' else '宛先表の '}{dest}")
+    print(f"まとめて1回で送るファイル（{len(files)}件・合計{len(pages)}ページ）:")
+    n = 0
+    for r in files:
+        c = r.candidate
+        print(f"  {c.path.name}  ［{c.entry.describe()}］")
+        for p in r.pages:
+            n += 1
+            note = f"  ※{'／'.join(p.notes)}" if p.notes else ""
+            print(f"    {n}ページ: {p.paper.label()}・{p.scale_desc}{note}")
+    print(f"送る予定のページ画像: {work.resolve()}")
+    if args.rehearsal:
+        print("リハーサル：宛先の設定まで行い、最後は「送信中止」を押します（送信しません）。")
+    elif input(f"送信してよければ「{CONFIRM_WORD}」と入力して Enter: ").strip() != CONFIRM_WORD:
+        print("確認の入力が一致しなかったため送信しませんでした。")
+        return 1
+
+    proc, result_path, log_path = _start_dialog_process(settings, args.rehearsal, key, work)
+    print("送信画面が出たら自動で操作します（画面には触らないでください）。"
+          f"{settings.fax_dialog_timeout:.0f}秒たっても操作されない場合は「送信中止」を押してください。")
+    try:
+        print_pages(printer, pages, doc_name, settings.render.margin_mm, None)
+        print_error = ""
+    except Exception as exc:  # 送信中止を押した場合もここに来る
+        print_error = str(exc)
+    gui = _read_dialog_result(proc, result_path, log_path, settings.fax_dialog_timeout + 120)
+    summary += [f"    {line}" for line in gui.log]
+
+    hist_files = [(str(r.candidate.path), len(r.pages), r.candidate.sha256) for r in files]
+    hist_path = settings.preview_dir.parent / "送信履歴.csv"
+    if gui.error:
+        outcome, rc = f"送信していません: {gui.error}", 1
+    elif args.rehearsal:
+        outcome, rc = "リハーサル完了（宛先の設定まで成功し、送信中止。送信していません）", 0
+    elif not gui.sent:
+        outcome, rc = "送信していません: 送信画面が出ませんでした", 1
+    elif print_error:
+        outcome, rc = f"送信開始は押したが、印刷処理でエラー: {print_error}", 1
+    else:
+        outcome, rc = "FAXドライバーへの投入まで完了（実際に送れたかは複合機の記録で確認）", 0
+    summary += ["", f"結果: {outcome}", f"送る予定のページ画像と画面の画像: {work.resolve()}"]
+    try:
+        history.append(hist_path, mode=settings.mode + ("(リハーサル)" if args.rehearsal else ""),
+                       result=outcome, destination=dest, files=hist_files)
+        summary.append(f"送信履歴: {hist_path.resolve()}")
+    except OSError as exc:
+        summary.append(f"送信履歴を書けませんでした: {exc}")
+    text = "\n".join(summary)
+    print(text)
+    (work / "result.txt").write_text(text + "\n", encoding="utf-8")
+    return rc
 
 
 def cmd_print(args: argparse.Namespace) -> int:
@@ -128,14 +239,14 @@ def cmd_print(args: argparse.Namespace) -> int:
         return 2
     src = Path(args.input) if args.input else settings.send_dir
     master_path = Path(args.master) if args.master else settings.master_path
-    probs = input_problems(src, master_path)
+    probs = input_problems(src if args.input else None, master_path)
     if probs:
         print("\n".join(probs), file=sys.stderr)
         return 2
     if sys.platform != "win32":
         print("print コマンドは Windows でのみ動きます", file=sys.stderr)
         return 2
-    from .printer_win import CONFIRM_WORD, fax_request_problems, looks_like_fax, print_pages, printer_driver_name
+    from .printer_win import looks_like_fax, print_pages, printer_driver_name
 
     try:
         driver = printer_driver_name(printer)
@@ -143,7 +254,8 @@ def cmd_print(args: argparse.Namespace) -> int:
         print(f"プリンター「{printer}」が見つかりません: {exc}", file=sys.stderr)
         _print_installed_printers()
         return 2
-    if looks_like_fax(printer, driver):
+    is_fax = looks_like_fax(printer, driver)
+    if is_fax:
         allowed = args.allow_fax and (settings.mode == "test" or (args.rehearsal and settings.mode == "production"))
         if not allowed:
             if settings.mode == "production" and not args.rehearsal:
@@ -153,89 +265,41 @@ def cmd_print(args: argparse.Namespace) -> int:
             print(f"「{printer}」（ドライバー: {driver}）はFAXドライバーのため出力しません。\n{reason}\n"
                   "（宛先グループ「一斉2」は社外の複数社に届くため、テストでは使わないでください）", file=sys.stderr)
             return 3
-        for msg in fax_request_problems(args.only, None, args.max_pages):
-            print(msg, file=sys.stderr)
-            return 3
         print(f"[注意] FAXドライバー「{printer}」へ出力します（mode={settings.mode}{'、リハーサル＝送信しない' if args.rehearsal else ''}）。")
-    is_fax = looks_like_fax(printer, driver)
 
     master = load_master(master_path)
+    for p in master.problems:
+        print(f"[マスタ注意] {p}")
+    results = list(_render_all(settings, src, master, args.stable_check, args.only))
+    if is_fax:
+        return _send_fax_combined(args, settings, printer, driver, results)
+
     is_pdf_printer = printer.lower() == "microsoft print to pdf"
     out_dir = Path(args.output_dir) if args.output_dir else settings.preview_dir.parent / "print_test"
     if is_pdf_printer:
         out_dir.mkdir(parents=True, exist_ok=True)
-
-    summary: list[str] = [f"プリンター: {printer}（ドライバー: {driver}）", f"送信フォルダ: {src}", ""]
+    summary: list[str] = [f"プリンター: {printer}（ドライバー: {driver}）", ""]
     printed = problems = 0
-    for r in _render_all(settings, src, master, args.stable_check, args.only):
+    for r in results:
         c = r.candidate
         if not r.pages:
             summary.append(f"[出力しない] {c.path.name}: {r.error or c.status + ' ' + c.reason}")
             continue
-        if is_fax:
-            problems_fax = fax_request_problems(args.only, len(r.pages), args.max_pages)
-            if problems_fax:
-                summary.append(f"[出力しない] {c.path.name}: " + "、".join(problems_fax))
-                problems += 1
-                continue
-            print("\n=== FAX送信の確認 ===")
-            print(f"プリンター: {printer}")
-            print(f"ファイル  : {c.path.name}（{len(r.pages)}ページ）")
-            for pg in r.pages:
-                print(f"  {pg.number}ページ: {pg.paper.label()}")
-            if settings.mode == "test":
-                print(f"宛先：プログラムが送信画面でテスト番号 {settings.fax_test_number} を1件だけ設定します。")
-            else:
-                print(f"宛先：プログラムが送信画面で宛先表の「{settings.fax_group_name}」を選びます。")
-            if args.rehearsal:
-                print("リハーサル：宛先の設定まで行い、最後は「送信中止」を押します（送信しません）。")
-            elif input(f"送信してよければ「{CONFIRM_WORD}」と入力して Enter: ").strip() != CONFIRM_WORD:
-                summary.append(f"[中止] {c.path.name}: 確認の入力が「{CONFIRM_WORD}」ではなかったため送信しませんでした")
-                continue
         output_file = (out_dir / f"{c.path.stem}.pdf").resolve() if is_pdf_printer else None
-        gui_box: dict = {}
-        gui_thread = None
-        if is_fax:
-            gui_thread = _start_dialog_operator(settings, args.rehearsal, c.path.stem, gui_box)
         try:
-            results = print_pages(printer, r.pages, f"FAX {c.path.name}", settings.render.margin_mm, output_file)
-            print_error = ""
-        except Exception as exc:  # PrinterError やドライバーのエラー（送信中止を押した場合もここに来る）
-            results, print_error = [], str(exc)
-        if gui_thread is not None:
-            gui_thread.join(timeout=settings.fax_dialog_timeout + 60)
-            gui = gui_box.get("result")
-            if gui is None:
-                summary.append(f"[要確認] {c.path.name}: 送信画面の自動操作が終わっていません。画面を確認してください")
-                problems += 1
-                continue
-            summary += [f"    {line}" for line in gui.log]
-            if gui.error:
-                summary.append(f"[送信していません] {c.path.name}: {gui.error}")
-                problems += 1
-                continue
-            if args.rehearsal:
-                summary.append(f"[リハーサル完了] {c.path.name}: 宛先の設定まで成功し、送信中止しました（送信していません）")
-                continue
-            if not gui.sent:
-                summary.append(f"[送信していません] {c.path.name}: 送信画面が出ませんでした")
-                problems += 1
-                continue
-        if print_error:
-            summary.append(f"[失敗] {c.path.name}: {print_error}")
+            res = print_pages(printer, r.pages, f"PRINT {c.path.name}", settings.render.margin_mm, output_file)
+        except Exception as exc:
+            summary.append(f"[失敗] {c.path.name}: {exc}")
             problems += 1
             continue
         printed += 1
         summary.append(f"[出力] {c.path.name}" + (f" → {output_file}" if output_file else ""))
-        if is_fax:
-            summary.append("    ※FAXドライバーへの投入まで完了。実際に送れたかは、本体の通信管理レポート／ジョブ情報で確認してください。")
-        for pr in results:
+        for pr in res:
             w, h = pr.device_mm
             ux, uy = pr.unprintable_mm
             line = f"    {pr.number}ページ: 要求 {pr.paper.label()} / プリンターの用紙 {w:.0f}×{h:.0f}mm / 印刷できない端 {ux:.1f}×{uy:.1f}mm"
             summary.append(line + ("  ← 問題: " + "、".join(pr.problems) if pr.problems else "  OK"))
             problems += bool(pr.problems)
-
     summary += ["", f"出力 {printed} ファイル、問題 {problems} 件"]
     text = "\n".join(summary)
     print(text)
@@ -243,6 +307,24 @@ def cmd_print(args: argparse.Namespace) -> int:
         (out_dir / "print_result.txt").write_text(text + "\n", encoding="utf-8")
         print(f"\n結果: {(out_dir / 'print_result.txt').resolve()}")
     return 1 if problems else 0
+
+
+def cmd_dialog_operator(args: argparse.Namespace) -> int:
+    """（内部用）FAX送信画面を操作する別プロセス。結果を JSON で書いて終わる。"""
+    import json
+
+    from .sender_gui import GuiResult, operate_dialog
+
+    log = Path(args.log) if args.log else None
+    try:
+        res = operate_dialog(mode=args.mode, test_number=args.test_number, group_name=args.group,
+                             rehearsal=args.rehearsal, timeout=args.timeout, doc_name=args.doc_name,
+                             shot=Path(args.shot) if args.shot else None, log_path=log)
+    except Exception as exc:  # pywinauto が無い等
+        res = GuiResult(error=f"操作役でエラー: {type(exc).__name__}: {exc}", log_path=log)
+        res.add(res.error)
+    Path(args.result).write_text(json.dumps(res.to_dict(), ensure_ascii=False), encoding="utf-8")
+    return 0 if not res.error else 1
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
@@ -322,6 +404,18 @@ def main(argv: list[str] | None = None) -> int:
     ins.add_argument("--printer", required=True, help='例: "FUJIFILM Apeos C2360 FAX"')
     ins.add_argument("--out", default="out/inspect.txt", help="結果の保存先（既定: out/inspect.txt）")
     ins.set_defaults(func=cmd_inspect)
+
+    do = sub.add_parser("dialog-operator", help="（内部用）FAX送信画面を操作する別プロセス")
+    do.add_argument("--mode", required=True)
+    do.add_argument("--test-number", required=True)
+    do.add_argument("--group", required=True)
+    do.add_argument("--timeout", type=float, default=120)
+    do.add_argument("--doc-name", required=True)
+    do.add_argument("--shot")
+    do.add_argument("--result", required=True)
+    do.add_argument("--log")
+    do.add_argument("--rehearsal", action="store_true")
+    do.set_defaults(func=cmd_dialog_operator)
 
     ud = sub.add_parser("uidump", help="送信時のFAX宛先画面の構造を読む（Windowsのみ。クリック・入力はしない）")
     ud.add_argument("--title", default=r"fax|ファクス|ファックス|宛先|apeos",

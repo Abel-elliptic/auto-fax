@@ -108,6 +108,12 @@ def main(out: Path) -> None:
     ])
     make_image(out / "ロゴ.png", (900, 600), "透過PNG", transparent=True)
 
+    make_pdf(out / "自社保証会社_マイソク_テスト1.pdf", [
+        (landscape(A4), "マイソク サンプル1", ["A4横の原稿", "マスタ: 前方一致・A3 横・倍率135%"]),
+    ])
+    make_pdf(out / "自社保証会社_マイソク_テスト2.pdf", [
+        (landscape(A4), "マイソク サンプル2", ["2つ目のファイル", "→ 1回のFAXにまとめて送る"]),
+    ])
     make_pdf(out / "請求書_控え.pdf", [(A4, "請求書_控え", ["マスタ未登録 → 送らない"])])
     (out / "メモ.docx").write_bytes(b"dummy")
     (out / "readme.txt").write_text("対象外の拡張子", encoding="utf-8")
