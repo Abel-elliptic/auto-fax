@@ -90,6 +90,7 @@ class GuiResult:
     found_dialog: bool = False
     log: list[str] = field(default_factory=list)
     error: str = ""
+    dest_detail: str = ""               # 実際に選んだ宛先（例: 一斉2 (Group) 34 件）
     log_path: Path | None = None        # 指定すると、経過を1行ずつ即座に書き出す（止まった時に原因が分かるように）
 
     def add(self, msg: str) -> None:
@@ -103,12 +104,14 @@ class GuiResult:
                 pass
 
     def to_dict(self) -> dict:
-        return {"sent": self.sent, "found_dialog": self.found_dialog, "log": self.log, "error": self.error}
+        return {"sent": self.sent, "found_dialog": self.found_dialog, "log": self.log, "error": self.error,
+                "dest_detail": self.dest_detail}
 
     @classmethod
     def from_dict(cls, d: dict) -> "GuiResult":
         return cls(sent=bool(d.get("sent")), found_dialog=bool(d.get("found_dialog")),
-                   log=list(d.get("log") or []), error=str(d.get("error") or ""))
+                   log=list(d.get("log") or []), error=str(d.get("error") or ""),
+                   dest_detail=str(d.get("dest_detail") or ""))
 
 
 def main_title_regex(key: str) -> str:
@@ -235,6 +238,7 @@ def operate_dialog(*, mode: str, test_number: str, group_name: str, rehearsal: b
             time.sleep(1.0)
             rows = _list_rows(dest)
             res.add(f"宛先の一覧: {rows}")
+            res.dest_detail = f"テスト番号 {test_number}"
             problems = check_test_destinations(rows, test_number, group_name)
         elif mode == "production":
             _press(_child(main_spec, ID_FROM_BOOK, "Button"))
@@ -251,6 +255,7 @@ def operate_dialog(*, mode: str, test_number: str, group_name: str, rehearsal: b
                 return abort(f"宛先表で「{group_name}」(Group) がちょうど1件見つかりません（{len(hits)}件）")
             idx = hits[0]
             res.add(f"宛先表の {idx + 1} 行目を選択: {book_rows[idx]}")
+            res.dest_detail = " ".join(c.strip() for c in book_rows[idx] if c.strip())
             book_list.get_item(idx).select()
             add_btn = _child(book_spec, ID_BOOK_ADD, "Button")
             if not _wait_enabled(add_btn):

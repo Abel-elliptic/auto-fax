@@ -140,9 +140,15 @@ def _renumber(pages):
     return [replace(p, number=i + 1) for i, p in enumerate(pages)]
 
 
-def _send_fax_combined(args, settings, printer: str, driver: str, results, interactive: bool = True) -> int:
-    """該当ファイルをすべて1つのFAX（1回の送信）にまとめる。テストは --rehearsal で送信中止まで。"""
+def _send_fax_combined(args, settings, printer: str, driver: str, results, interactive: bool = True,
+                       report: dict | None = None) -> int:
+    """該当ファイルをすべて1つのFAX（1回の送信）にまとめる。テストは --rehearsal で送信中止まで。
+
+    report を渡すと、結果（outcome・宛先・ファイル一覧など）をそこに書き込む（結果CSV用）。
+    """
     from datetime import datetime
+
+    report = report if report is not None else {}
 
     from . import history
     from .printer_win import CONFIRM_WORD, fax_request_problems, print_pages
@@ -153,8 +159,14 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
         if not r.pages:
             c = r.candidate
             summary.append(f"[送らない] {c.path.name}: {r.error or c.status + ' ' + c.reason}")
+    report["files"] = [(str(r.candidate.path), r.candidate.entry.describe(), len(r.pages), r.candidate.sha256)
+                       for r in files]
+    skipped = [f"{r.candidate.path.name}: {r.error or r.candidate.reason}" for r in results if not r.pages]
+    if skipped:
+        report["note"] = "送らなかったもの: " + " / ".join(skipped)
     if not files:
         summary.append("送るファイルがありません")
+        report["outcome"] = "送信していません: 送るファイルがありません"
         print("\n".join(summary))
         return 1
 
@@ -167,6 +179,7 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
         else:
             probs = []
         if probs:
+            report["outcome"] = "送信していません: " + " / ".join(probs)
             print("\n".join(summary + probs), file=sys.stderr)
             return 3
 
@@ -181,6 +194,7 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
     key = f"FAX{stamp}"   # 送信画面のタイトルからこの実行の画面を見分けるための識別子
     doc_name = f"{key} {first}" + (f" ほか{len(files) - 1}件" if len(files) > 1 else "")
     dest = settings.fax_test_number if settings.mode == "test" else settings.fax_group_name
+    report["destination"] = dest
     print("\n=== FAX送信の確認 ===")
     print(f"プリンター: {printer}")
     print(f"宛先      : {'テスト番号 ' if settings.mode == 'test' else '宛先表の '}{dest}")
@@ -198,6 +212,7 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
         print("リハーサル：宛先の設定まで行い、最後は「送信中止」を押します（送信しません）。")
     elif interactive and input(f"送信してよければ「{CONFIRM_WORD}」と入力して Enter: ").strip() != CONFIRM_WORD:
         print("確認の入力が一致しなかったため送信しませんでした。")
+        report["outcome"] = "送信していません: 確認の入力が一致しませんでした"
         return 1
 
     proc, result_path, log_path = _start_dialog_process(settings, args.rehearsal, key, work)
@@ -223,6 +238,8 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
         outcome, rc = f"送信開始は押したが、印刷処理でエラー: {print_error}", 1
     else:
         outcome, rc = "FAXドライバーへの投入まで完了（実際に送れたかは複合機の記録で確認）", 0
+    report["outcome"] = outcome
+    report["dest_detail"] = gui.dest_detail
     summary += ["", f"結果: {outcome}", f"送る予定のページ画像と画面の画像: {work.resolve()}"]
     try:
         history.append(hist_path, mode=settings.mode + ("(リハーサル)" if args.rehearsal else ""),
@@ -346,14 +363,33 @@ def cmd_run(args: argparse.Namespace) -> int:
     orig_out, orig_err = sys.stdout, sys.stderr
     sys.stdout = _Tee(orig_out, log_file)
     sys.stderr = _Tee(orig_err, log_file)
+    report = {"started": datetime.now(), "kind": "リハーサル（送信しない）" if args.rehearsal else "本番",
+              "outcome": "途中で終了（ログを確認）", "destination": settings.fax_group_name}
     try:
-        return _run_body(args, settings, log_dir)
+        return _run_body(args, settings, log_dir, report)
+    except Exception as exc:
+        report["outcome"] = f"エラーで終了: {type(exc).__name__}: {exc}"
+        raise
     finally:
+        _save_run_csv(settings, log_dir, report)
         sys.stdout, sys.stderr = orig_out, orig_err
         log_file.close()
 
 
-def _run_body(args, settings, log_dir: Path) -> int:
+def _save_run_csv(settings, log_dir: Path, report: dict) -> None:
+    """実行ごとの結果CSVを、Googleドライブのフォルダ（設定 log.result_csv_dir）に新規保存する。"""
+    from . import history
+
+    try:
+        out, reason = history.write_run_csv(settings.result_csv_dir, log_dir / "結果CSV", report)
+        if reason:
+            print(reason)
+        print(f"結果CSV: {out}")
+    except OSError as exc:
+        print(f"結果CSVを保存できませんでした: {exc}")
+
+
+def _run_body(args, settings, log_dir: Path, report: dict) -> int:
     import os
     import time
     from datetime import datetime
@@ -364,7 +400,7 @@ def _run_body(args, settings, log_dir: Path) -> int:
         time.sleep(args.delay)
     _keep_awake(True)
     try:
-        return _run_steps(args, settings, log_dir)
+        return _run_steps(args, settings, log_dir, report)
     finally:
         _keep_awake(False)
 
@@ -387,24 +423,28 @@ def _keep_awake(on: bool) -> None:
         print(f"スリープ防止を設定できませんでした: {exc}")
 
 
-def _run_steps(args, settings, log_dir: Path) -> int:
+def _run_steps(args, settings, log_dir: Path, report: dict) -> int:
     import os
     import time
     from datetime import datetime
 
     if settings.mode != "production":
         print(f"設定ファイルの print.mode が production ではありません（{settings.mode}）。送信しません。", file=sys.stderr)
+        report["outcome"] = "送信していません: 設定が本番モードではありません"
         return 3
     if not args.rehearsal and not settings.production_enabled:
         print("設定ファイルで print.production_enabled = true になっていないため送信しません。", file=sys.stderr)
+        report["outcome"] = "送信していません: 本番送信が無効（production_enabled = false）"
         return 3
     master_path = settings.master_path
     probs = input_problems(None, master_path)
     if probs:
         print("\n".join(probs), file=sys.stderr)
+        report["outcome"] = "送信していません: " + " / ".join(probs)
         return 2
     if sys.platform != "win32":
         print("run コマンドは Windows でのみ動きます", file=sys.stderr)
+        report["outcome"] = "送信していません: Windows 以外では動きません"
         return 2
 
     # 二重起動防止（前回が異常終了して残った古いロックは2時間で無視）
@@ -417,6 +457,7 @@ def _run_steps(args, settings, log_dir: Path) -> int:
         os.close(fd)
     except FileExistsError:
         print(f"別の送信処理が実行中のため終了します（{lock}）", file=sys.stderr)
+        report["outcome"] = "送信していません: 別の送信処理が実行中"
         return 4
     try:
         from .printer_win import looks_like_fax, printer_driver_name
@@ -427,16 +468,18 @@ def _run_steps(args, settings, log_dir: Path) -> int:
         except Exception as exc:
             print(f"プリンター「{printer}」が見つかりません: {exc}", file=sys.stderr)
             _print_installed_printers()
+            report["outcome"] = f"送信していません: プリンター「{printer}」が見つかりません"
             return 2
         if not looks_like_fax(printer, driver):
             print(f"「{printer}」（{driver}）はFAXドライバーではないため送信しません。", file=sys.stderr)
+            report["outcome"] = f"送信していません: 「{printer}」はFAXドライバーではありません"
             return 3
         master = load_master(master_path)
         for p in master.problems:
             print(f"[マスタ注意] {p}")
         results = list(_render_all(settings, settings.send_dir, master, True))
         ns = argparse.Namespace(rehearsal=args.rehearsal, only=None, max_pages=settings.production_max_pages)
-        return _send_fax_combined(ns, settings, printer, driver, results, interactive=False)
+        return _send_fax_combined(ns, settings, printer, driver, results, interactive=False, report=report)
     finally:
         try:
             lock.unlink()

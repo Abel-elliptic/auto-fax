@@ -59,3 +59,31 @@ def test_run_rehearsal_reaches_platform_check_and_writes_log(tmp_path, capsys):
     logs = list((tmp_path / "FAX" / "ログ").glob("run_*.log"))
     assert logs and "FAX定期送信" in logs[0].read_text(encoding="utf-8")
     assert sys.stdout is not None and "Tee" not in type(sys.stdout).__name__   # 出力先が元に戻っている
+
+
+def test_run_writes_result_csv_even_when_stopped(tmp_path):
+    """本番が無効で止まった時も、結果CSVが保存先フォルダに1ファイル作られ、理由が書かれる。"""
+    import csv
+    s = _settings(tmp_path, "production", False)
+    drive = tmp_path / "ドライブ" / "FAX送信ログ"
+    s.write_text(s.read_text(encoding="utf-8") + f"[log]\nresult_csv_dir = '{str(drive).replace(chr(92), '/')}'\n",
+                 encoding="utf-8")
+    assert main(["run", "--settings", str(s)]) == 3
+    [out] = list(drive.glob("FAX送信結果_*.csv"))
+    rows = list(csv.reader(open(out, encoding="utf-8-sig")))
+    assert rows[0][:3] == ["実行日時", "区分", "結果"]
+    assert rows[1][1] == "本番" and "production_enabled" in rows[1][2]
+
+
+def test_write_run_csv_falls_back_when_drive_unavailable(tmp_path):
+    from datetime import datetime
+    from faxjob.history import write_run_csv
+    blocker = tmp_path / "G"
+    blocker.write_text("ここはファイルなのでフォルダを作れない")
+    out, reason = write_run_csv(blocker / "FAX送信ログ", tmp_path / "local",
+                                {"started": datetime(2026, 12, 4, 18, 0, 5), "kind": "本番", "outcome": "投入まで完了",
+                                 "destination": "一斉2", "dest_detail": "一斉2 (Group) 34 件",
+                                 "files": [("G:/a/最新空室情報_1204.pdf", "A4 横 倍率100%", 2, "abc")]})
+    assert out == tmp_path / "local" / "FAX送信結果_20261204_180005.csv" and "保存できませんでした" in reason
+    text = out.read_text(encoding="utf-8-sig")
+    assert "一斉2 (Group) 34 件" in text and "最新空室情報_1204.pdf" in text

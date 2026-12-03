@@ -8,6 +8,11 @@ base_dir = 'C:\FAX'
 # 送るファイルの指定表（このファイルと同じ config フォルダの master.csv）
 master_file = 'master.csv'
 
+[log]
+# 実行のたびに結果CSV（FAX送信結果_日時.csv）を新規保存するフォルダ（Googleドライブで共有される）。
+# 保存できない時（ドライブ未接続など）は C:\FAX\ログ\結果CSV に保存する。
+result_csv_dir = 'G:\マイドライブ\31書類\営業\最新空室情報\FAX送信ログ'
+
 [scan]
 stable_wait_seconds = 3
 
