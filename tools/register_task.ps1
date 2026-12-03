@@ -38,10 +38,22 @@ function Show-Task {
     Write-Host ('タスク     : ' + $TaskPath + $TaskName)
     Write-Host ('実行内容   : ' + $t.Actions[0].Execute + ' ' + $t.Actions[0].Arguments)
     Write-Host ('作業フォルダ: ' + $t.Actions[0].WorkingDirectory)
-    foreach ($tr in $t.Triggers) { Write-Host ('予定       : 毎週 ' + ($tr.DaysOfWeek) + ' ' + ([datetime]$tr.StartBoundary).ToString('HH:mm')) }
+    # DaysOfWeek は曜日の合計値（日=1 月=2 火=4 水=8 木=16 金=32 土=64）なので曜日名に直して表示する
+    $names = @(@(1, '日'), @(2, '月'), @(4, '火'), @(8, '水'), @(16, '木'), @(32, '金'), @(64, '土'))
+    foreach ($tr in $t.Triggers) {
+        $mask = [int]$tr.DaysOfWeek
+        $days = ($names | Where-Object { $mask -band $_[0] } | ForEach-Object { $_[1] }) -join '・'
+        Write-Host ('予定       : 毎週 ' + $days + '曜 ' + ([datetime]$tr.StartBoundary).ToString('HH:mm'))
+    }
+    $isRehearsal = $t.Actions[0].Arguments -match '--rehearsal'
+    Write-Host ('区分       : ' + $(if ($isRehearsal) { 'リハーサル（送信しない）' } else { '本番送信' }))
     Write-Host ('スリープから起こす: ' + $t.Settings.WakeToRun)
     Write-Host ('次回実行   : ' + $i.NextRunTime)
-    Write-Host ('前回実行   : ' + $i.LastRunTime + '（結果コード ' + $i.LastTaskResult + '、0=正常）')
+    if ($i.LastTaskResult -eq 267011) {
+        Write-Host '前回実行   : まだ一度も実行していません'
+    } else {
+        Write-Host ('前回実行   : ' + $i.LastRunTime + '（結果コード ' + $i.LastTaskResult + '、0=正常）')
+    }
 }
 
 if ($Show) { Show-Task; exit 0 }
