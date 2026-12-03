@@ -92,6 +92,12 @@ FAXドライバーへ出力すると「ファクス送信の設定／確認」�
 
 **① リハーサル（送信しない）**：宛先の設定まで自動で行い、最後は「送信中止」を押す
 
+サンプル原稿（`samples\送信`）が無い場合は先に作成する（Git には含まれていない）：
+
+```
+py samples\make_samples.py
+```
+
 ```
 py -m faxjob print --settings config\settings.test.toml --allow-fax --rehearsal --only 請求書.pdf --input samples\送信 --master samples\master.csv
 ```

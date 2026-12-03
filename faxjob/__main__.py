@@ -41,13 +41,25 @@ def _render_all(settings, src: Path, master, stable_check: bool, only: str | Non
         yield r
 
 
+def input_problems(src: Path, master_path: Path) -> list[str]:
+    """送信フォルダとマスタCSVがあるかを確かめ、無ければ分かりやすい説明を返す。"""
+    hint = "（サンプルで試す場合は  py samples\\make_samples.py  を先に実行して作成）"
+    problems = []
+    if not src.is_dir():
+        problems.append(f"送信フォルダがありません: {src}" + (hint if "samples" in str(src) else ""))
+    if not master_path.is_file():
+        problems.append(f"マスタCSVがありません: {master_path}")
+    return problems
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     settings = load_settings(Path(args.settings) if args.settings else None)
     src = Path(args.input) if args.input else settings.send_dir
     master_path = Path(args.master) if args.master else settings.master_path
     out = Path(args.out) if args.out else settings.preview_dir
-    if not src.is_dir():
-        print(f"送信フォルダがありません: {src}", file=sys.stderr)
+    probs = input_problems(src, master_path)
+    if probs:
+        print("\n".join(probs), file=sys.stderr)
         return 2
 
     master = load_master(master_path)
@@ -114,6 +126,12 @@ def cmd_print(args: argparse.Namespace) -> int:
     if not printer:
         print("出力先プリンターを --printer か settings.toml の print.printer_name で指定してください", file=sys.stderr)
         return 2
+    src = Path(args.input) if args.input else settings.send_dir
+    master_path = Path(args.master) if args.master else settings.master_path
+    probs = input_problems(src, master_path)
+    if probs:
+        print("\n".join(probs), file=sys.stderr)
+        return 2
     if sys.platform != "win32":
         print("print コマンドは Windows でのみ動きます", file=sys.stderr)
         return 2
@@ -141,8 +159,7 @@ def cmd_print(args: argparse.Namespace) -> int:
         print(f"[注意] FAXドライバー「{printer}」へ出力します（mode={settings.mode}{'、リハーサル＝送信しない' if args.rehearsal else ''}）。")
     is_fax = looks_like_fax(printer, driver)
 
-    src = Path(args.input) if args.input else settings.send_dir
-    master = load_master(Path(args.master) if args.master else settings.master_path)
+    master = load_master(master_path)
     is_pdf_printer = printer.lower() == "microsoft print to pdf"
     out_dir = Path(args.output_dir) if args.output_dir else settings.preview_dir.parent / "print_test"
     if is_pdf_printer:
