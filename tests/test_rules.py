@@ -145,3 +145,10 @@ def test_kinds_column_rejects_unknown(tmp_path):
     csv.write_text("ファイル名,用紙サイズ,印刷方向,対象形式\nx,A4,縦,DOCX\n", encoding="utf-8-sig")
     m = load_master(csv)
     assert m.entries == [] and "対象形式" in m.problems[0]
+
+
+def test_real_config_master_loads_with_memo_column():
+    m = load_master(Path(__file__).parent.parent / "config" / "master.csv")
+    assert m.problems == []
+    assert [e.describe() for e in m.entries] == ["A4 横 倍率100%（前方一致）・PDFのみ", "A3 横 倍率145%（前方一致）"]
+    assert str(m.entries[0].folder).endswith("最新空室情報")
