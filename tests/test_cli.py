@@ -46,3 +46,16 @@ def test_production_settings_file_loads():
     s = load_settings(Path(__file__).parent.parent / "config" / "settings.production.toml")
     assert (s.mode, s.printer_name, s.production_enabled, s.fax_group_name) == ("production", "FAX", True, "一斉2")
     assert s.master_path.name == "master.csv"
+
+
+def test_run_rehearsal_reaches_platform_check_and_writes_log(tmp_path, capsys):
+    """設定・マスタが正しければ、Linux では Windows 専用の段階で止まり、ログが残る（日時表示などの不具合が無いこと）。"""
+    import sys
+    s = _settings(tmp_path, "production", False)
+    rc = main(["run", "--settings", str(s), "--rehearsal"])
+    out = capsys.readouterr()
+    if sys.platform != "win32":
+        assert rc == 2 and "Windows でのみ" in out.err
+    logs = list((tmp_path / "FAX" / "ログ").glob("run_*.log"))
+    assert logs and "FAX定期送信" in logs[0].read_text(encoding="utf-8")
+    assert sys.stdout is not None and "Tee" not in type(sys.stdout).__name__   # 出力先が元に戻っている

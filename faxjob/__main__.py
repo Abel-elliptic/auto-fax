@@ -359,6 +359,38 @@ def _run_body(args, settings, log_dir: Path) -> int:
     from datetime import datetime
 
     print(f"=== FAX定期送信 {datetime.now():%Y-%m-%d %H:%M:%S}（{'リハーサル＝送信しない' if args.rehearsal else '本番送信'}） ===")
+    if getattr(args, "delay", 0):
+        print(f"{args.delay}秒待ってから開始します（この間に Win+L でロックしてロック中の動作を確認できます）")
+        time.sleep(args.delay)
+    _keep_awake(True)
+    try:
+        return _run_steps(args, settings, log_dir)
+    finally:
+        _keep_awake(False)
+
+
+def _keep_awake(on: bool) -> None:
+    """送信処理の間だけ、Windows がスリープに戻らないようにする（画面は点けない）。
+
+    スリープ解除タイマーで起きた直後は、画面を点けないまま短時間で再びスリープすることがあるため。
+    SetThreadExecutionState: ES_CONTINUOUS(0x80000000) | ES_SYSTEM_REQUIRED(0x1)。ES_DISPLAY_REQUIRED は付けない。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        flags = 0x80000000 | (0x00000001 if on else 0)
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+        print("スリープ防止: " + ("開始（画面は点けません）" if on else "解除"))
+    except Exception as exc:
+        print(f"スリープ防止を設定できませんでした: {exc}")
+
+
+def _run_steps(args, settings, log_dir: Path) -> int:
+    import os
+    import time
+    from datetime import datetime
 
     if settings.mode != "production":
         print(f"設定ファイルの print.mode が production ではありません（{settings.mode}）。送信しません。", file=sys.stderr)
@@ -512,6 +544,7 @@ def main(argv: list[str] | None = None) -> int:
     rn = sub.add_parser("run", help="定期実行用：一斉2へまとめて無人送信（--rehearsal で送信中止まで）")
     rn.add_argument("--settings", required=True, help="本番用設定（例 config\\settings.production.toml）")
     rn.add_argument("--rehearsal", action="store_true", help="宛先の設定まで行い「送信中止」で終える（送信しない）")
+    rn.add_argument("--delay", type=int, default=0, help="開始までの待ち秒数（ロック中の動作確認用。例 60）")
     rn.set_defaults(func=cmd_run)
 
     do = sub.add_parser("dialog-operator", help="（内部用）FAX送信画面を操作する別プロセス")

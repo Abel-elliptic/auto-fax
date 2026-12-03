@@ -141,6 +141,12 @@ powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Mode Productio
 ```
 
 - 確認：`-Show`、削除：`-Remove`。曜日・時刻の変更：`-Days Tuesday,Friday -At 18:00`。
+- **ロック中（Win+L）・画面が暗い状態でも動く設計**：サインアウトではなくロックならセッションは残り、送信画面の操作は座標やマウスを使わない Windows メッセージ方式のため、画面が表示されていなくても操作できる。処理中は Windows がスリープに戻らないようにする（画面は点けない）。ロック中は記録用の画面画像が黒くなる／保存できないことがあるが、動作には影響しない。
+- ロック中の動作確認（送信しない）：次を実行し、60秒以内に Win+L でロック → 3分ほど待ってからロック解除 → `C:\FAX\ログ\run_日時.log` と `fax_gui\日時\dialog_log.txt` を確認。
+
+```
+py -m faxjob run --settings config\settings.production.toml --rehearsal --delay 60
+```
 - 手動で同じ処理を動かす：`py -m faxjob run --settings config\settings.production.toml --rehearsal`（`--rehearsal` を外すと本番送信）。
 - 安全装置：二重起動しない／1回の上限30ページ（`production_max_pages`）／`production_enabled = false` にすると送信しない／送信画面の宛先が「一斉2」1件だけでなければ送信中止。
 
