@@ -112,4 +112,36 @@ def test_render_scale_too_big_shrinks_with_note(tmp_path):
     [page] = render_pdf(pdf, Layout("A4", "横", 200.0), RenderOptions(dpi=100, margin_mm=5))
     assert any("収まらない" in n for n in page.notes)
     w, _ = _black_mm(page, 100)
-    assert w <= 297 - 10 + 1
+    assert w <= 297 + 1          # 倍率指定時は余白なしで用紙いっぱいまで
+
+
+def test_render_a4_landscape_at_100_keeps_full_size(tmp_path):
+    pdf = tmp_path / "最新空室情報_1203.pdf"
+    _black_pdf(pdf, landscape(A4))
+    [page] = render_pdf(pdf, Layout("A4", "横", 100.0), RenderOptions(dpi=100, margin_mm=5))
+    w, h = _black_mm(page, 100)
+    assert abs(w - 297) < 2 and abs(h - 210) < 2 and not page.notes   # 縮小されない
+
+
+def test_kinds_column_limits_to_pdf(tmp_path):
+    folder = tmp_path / "最新空室情報"; folder.mkdir()
+    for n in ("最新空室情報_A.pdf", "最新空室情報_B.png", "最新空室情報まとめ.xlsx", "他の資料.pdf"):
+        (folder / n).write_bytes(b"x")
+    csv = tmp_path / "k.csv"
+    csv.write_text("ファイル名,一致方法,用紙サイズ,印刷方向,倍率,フォルダ,有効,対象形式\n"
+                   f"最新空室情報,前方一致,A4,横,100,{folder},1,PDF\n", encoding="utf-8-sig")
+    m = load_master(csv)
+    assert m.entries[0].kinds == ("PDF",)
+    assert m.entries[0].describe() == "A4 横 倍率100%（前方一致）・PDFのみ"
+    r = {c.path.name: c for c in scanner.scan(tmp_path / "送信", m)}
+    assert r["最新空室情報_A.pdf"].will_send
+    assert r["最新空室情報_B.png"].status == scanner.SKIP_EXT      # PDFのみの行
+    assert r["最新空室情報まとめ.xlsx"].status == scanner.SKIP_EXT
+    assert "他の資料.pdf" not in r
+
+
+def test_kinds_column_rejects_unknown(tmp_path):
+    csv = tmp_path / "k.csv"
+    csv.write_text("ファイル名,用紙サイズ,印刷方向,対象形式\nx,A4,縦,DOCX\n", encoding="utf-8-sig")
+    m = load_master(csv)
+    assert m.entries == [] and "対象形式" in m.problems[0]

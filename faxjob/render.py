@@ -31,9 +31,14 @@ class RenderedPage:
     notes: list[str] = field(default_factory=list)
 
 
-def _box_px(paper: Paper, opt: RenderOptions) -> tuple[int, int, int, int]:
+def _margin_mm(layout: "Layout | None", opt: RenderOptions) -> float:
+    """倍率を数値で指定した行は余白を取らず用紙全体を使う（100%指定のA4原稿をA4で原寸のまま送れるように）。"""
+    return 0.0 if layout is not None and layout.scale is not None else opt.margin_mm
+
+
+def _box_px(paper: Paper, opt: RenderOptions, margin_mm: float | None = None) -> tuple[int, int, int, int]:
     pw, ph = paper.px(opt.dpi)
-    m = round(opt.margin_mm / MM_PER_INCH * opt.dpi)
+    m = round((opt.margin_mm if margin_mm is None else margin_mm) / MM_PER_INCH * opt.dpi)
     return pw, ph, pw - 2 * m, ph - 2 * m
 
 
@@ -45,8 +50,9 @@ def _to_mono(img: Image.Image, opt: RenderOptions) -> Image.Image:
     return gray.point(lambda v: 255 if v >= t else 0, mode="1")
 
 
-def _compose(content: Image.Image, paper: Paper, opt: RenderOptions, x: int, y: int) -> Image.Image:
-    pw, ph, bw, _ = _box_px(paper, opt)
+def _compose(content: Image.Image, paper: Paper, opt: RenderOptions, x: int, y: int,
+             margin_mm: float | None = None) -> Image.Image:
+    pw, ph, bw, _ = _box_px(paper, opt, margin_mm)
     m = (pw - bw) // 2
     canvas = Image.new("L", (pw, ph), 255)
     canvas.paste(content.convert("L"), (m + x, m + y))
@@ -83,8 +89,10 @@ def _placement(src_w_px: float, src_h_px: float, natural_px_per_unit: float, lay
     if layout.scale is None:
         return fit, notes
     want = natural_px_per_unit * layout.scale / 100.0
-    if want > fit * 1.0001:
-        notes.append(f"倍率{layout.scale:g}%では用紙（余白込み）に収まらないため、{fit / natural_px_per_unit * 100:.0f}% に縮小")
+    if want <= fit * 1.005:          # 0.5%以内のはみ出しは寸法の端数とみなし、用紙ぴったりに合わせる
+        return min(want, fit), notes
+    if want > fit:
+        notes.append(f"倍率{layout.scale:g}%では用紙に収まらないため、{fit / natural_px_per_unit * 100:.0f}% に縮小")
         return fit, notes
     return want, notes
 
@@ -102,7 +110,8 @@ def render_pdf(path: Path, layout: Layout, opt: RenderOptions) -> list[RenderedP
             paper, notes = resolve_paper(layout, pt_to_mm(w_pt), pt_to_mm(h_pt))
             if (w_pt > h_pt) != (paper.orientation == "横") and abs(w_pt - h_pt) > 1:
                 notes.append(f"原稿は{'横長' if w_pt > h_pt else '縦長'}だが {paper.label()} で出力（回転しない）")
-            _, _, bw, bh = _box_px(paper, opt)
+            margin = _margin_mm(layout, opt)
+            _, _, bw, bh = _box_px(paper, opt, margin)
             # 1pt あたりのピクセル数を直接決めて描画する（再サンプリングを避ける）
             scale, more = _placement(w_pt, h_pt, opt.dpi / PT_PER_INCH, layout, bw, bh)
             notes += more
@@ -114,7 +123,7 @@ def render_pdf(path: Path, layout: Layout, opt: RenderOptions) -> list[RenderedP
             pages.append(RenderedPage(
                 number=i + 1,
                 paper=paper,
-                image=_compose(img, paper, opt, x, y),
+                image=_compose(img, paper, opt, x, y, margin),
                 source_desc=f"{pt_to_mm(w_pt):.0f}×{pt_to_mm(h_pt):.0f}mm" + (f"（回転{rotation}°）" if rotation else ""),
                 scale_desc=f"原寸比 {real_ratio * 100:.0f}%",
                 notes=notes,
@@ -153,7 +162,8 @@ def render_image(path: Path, layout: Layout, opt: RenderOptions) -> list[Rendere
     src_landscape = img.width > img.height
     if src_landscape != (paper.orientation == "横") and img.width != img.height:
         notes.append(f"画像は{'横長' if src_landscape else '縦長'}だが {paper.label()} で出力（回転しない）")
-    _, _, bw, bh = _box_px(paper, opt)
+    margin = _margin_mm(layout, opt)
+    _, _, bw, bh = _box_px(paper, opt, margin)
     k, more = _placement(img.width, img.height, opt.dpi / dpi_used, layout, bw, bh)
     notes += more
     w, h = max(1, round(img.width * k)), max(1, round(img.height * k))
@@ -162,7 +172,7 @@ def render_image(path: Path, layout: Layout, opt: RenderOptions) -> list[Rendere
     return [RenderedPage(
         number=1,
         paper=paper,
-        image=_compose(resized, paper, opt, (bw - w) // 2, (bh - h) // 2),
+        image=_compose(resized, paper, opt, (bw - w) // 2, (bh - h) // 2, margin),
         source_desc=f"{img.width}×{img.height}px",
         scale_desc=f"原寸比 {ratio:.0f}%" + ("" if img_dpi else "（96dpi換算）"),
         notes=notes,

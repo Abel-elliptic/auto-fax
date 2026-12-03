@@ -90,6 +90,9 @@ def scan(default_folder: Path, master: Master, stable_wait: float = 0.0) -> list
             if entry is None:
                 results.append(Candidate(p, kind, SKIP_UNREGISTERED, f"「{p.stem}」はマスタに登録されていない"))
                 continue
+            if entry.kinds and kind not in entry.kinds:
+                results.append(Candidate(p, kind, SKIP_EXT, f"この行は {'/'.join(entry.kinds)} のみ送る設定"))
+                continue
             c = Candidate(p, kind, SEND, entry=entry)
             results.append(c)
             by_stem[(str(folder), normalize_name(p.stem))].append(c)

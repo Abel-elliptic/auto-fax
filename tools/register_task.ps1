@@ -1,0 +1,96 @@
+﻿<#
+  FAX定期送信をタスクスケジューラに登録する（毎週 火・金 18:00、スリープから起こして実行）
+
+  使い方（PowerShell。管理者でなくても可）:
+    リハーサル運転（一斉2を選ぶところまで行い「送信中止」＝送信しない）で登録:
+      powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Mode Rehearsal
+    本番（一斉2へ実際に送信）で登録:
+      powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Mode Production
+    登録内容の確認 / 今すぐ1回動かす / 削除:
+      powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Show
+      powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -RunNow
+      powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Remove
+
+  曜日・時刻を変える例: -Days Tuesday,Friday -At 18:00
+  実行は「ユーザーがログオンしている時」だけ（FAXドライバーの送信画面を操作するため）。
+  スリープから起こすには「スリープ解除タイマーの許可（電源に接続）＝有効」が必要（README 参照）。
+#>
+param(
+    [ValidateSet('Production', 'Rehearsal')]
+    [string]$Mode,
+    [string[]]$Days = @('Tuesday', 'Friday'),
+    [string]$At = '18:00',
+    [string]$Settings = 'config\settings.production.toml',
+    [switch]$Show,
+    [switch]$RunNow,
+    [switch]$Remove
+)
+
+$ErrorActionPreference = 'Stop'
+$TaskName = 'FAX定期送信'
+$TaskPath = '\FAX\'
+$Repo = Split-Path -Parent $PSScriptRoot
+
+function Show-Task {
+    $t = Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue
+    if (-not $t) { Write-Host '登録されていません。'; return }
+    $i = Get-ScheduledTaskInfo -TaskName $TaskName -TaskPath $TaskPath
+    Write-Host ('タスク     : ' + $TaskPath + $TaskName)
+    Write-Host ('実行内容   : ' + $t.Actions[0].Execute + ' ' + $t.Actions[0].Arguments)
+    Write-Host ('作業フォルダ: ' + $t.Actions[0].WorkingDirectory)
+    foreach ($tr in $t.Triggers) { Write-Host ('予定       : 毎週 ' + ($tr.DaysOfWeek) + ' ' + ([datetime]$tr.StartBoundary).ToString('HH:mm')) }
+    Write-Host ('スリープから起こす: ' + $t.Settings.WakeToRun)
+    Write-Host ('次回実行   : ' + $i.NextRunTime)
+    Write-Host ('前回実行   : ' + $i.LastRunTime + '（結果コード ' + $i.LastTaskResult + '、0=正常）')
+}
+
+if ($Show) { Show-Task; exit 0 }
+
+if ($Remove) {
+    if (Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Confirm:$false
+        Write-Host '定期送信のタスクを削除しました。' -ForegroundColor Green
+    } else { Write-Host '登録されていません。' }
+    exit 0
+}
+
+if ($RunNow) {
+    Start-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath
+    Write-Host '今すぐ1回実行しました。結果は C:\FAX\ログ の run_日時.log を確認してください。' -ForegroundColor Green
+    exit 0
+}
+
+if (-not $Mode) {
+    Write-Host '-Mode Rehearsal（送信しない）か -Mode Production（本番送信）を指定してください。' -ForegroundColor Yellow
+    exit 2
+}
+
+$py = (Get-Command py -ErrorAction SilentlyContinue).Source
+if (-not $py) { throw 'py（Python ランチャー）が見つかりません' }
+if (-not (Test-Path -LiteralPath (Join-Path $Repo $Settings))) { throw ('設定ファイルがありません: ' + (Join-Path $Repo $Settings)) }
+
+# スリープ解除タイマーの設定を確認（変更はしない）
+$out = (powercfg /q SCHEME_CURRENT SUB_SLEEP RTCWAKE 2>&1 | Out-String)
+$vals = [regex]::Matches($out, '0x[0-9a-fA-F]{8}') | ForEach-Object { [Convert]::ToInt32($_.Value, 16) }
+if ($vals.Count -ge 2 -and $vals[$vals.Count - 2] -eq 0) {
+    Write-Host '⚠ スリープ解除タイマーの許可（電源に接続）が「無効」です。スリープ中は起きずに送信されません（README の手順で有効に）。' -ForegroundColor Yellow
+}
+
+$arg = '-m faxjob run --settings "' + $Settings + '"'
+if ($Mode -eq 'Rehearsal') { $arg += ' --rehearsal' }
+$action = New-ScheduledTaskAction -Execute $py -Argument $arg -WorkingDirectory $Repo
+$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Days -At $At
+# スリープから起こす／バッテリーでも実行／予定時刻を逃したら後から実行しない（遅れて社外へ送らないため）
+$settingsObj = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew
+$principal = New-ScheduledTaskPrincipal -UserId ($env:USERDOMAIN + '\' + $env:USERNAME) -LogonType Interactive -RunLevel Limited
+$desc = 'FAX定期送信（' + $Mode + '）：config\master.csv に一致するファイルを1回のFAXにまとめて送る。'
+Register-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Action $action -Trigger $trigger `
+    -Settings $settingsObj -Principal $principal -Description $desc -Force | Out-Null
+
+if ($Mode -eq 'Production') {
+    Write-Host '本番送信（一斉2へ実際に送信）で登録しました。' -ForegroundColor Green
+} else {
+    Write-Host 'リハーサル運転（送信中止で終える＝送信しない）で登録しました。' -ForegroundColor Green
+}
+Show-Task

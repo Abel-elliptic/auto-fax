@@ -7,6 +7,7 @@ CSV列（1行目は見出し）:
   印刷方向    : 縦 / 横 / 自動（自動＝原稿の縦横に合わせる）
   倍率        : 自動（用紙に収まる最大）または 数値%（例 135 ＝ 元の大きさの135%）
   フォルダ    : 送るファイルがあるフォルダ（空欄＝設定の送信フォルダ）
+  対象形式    : PDF / JPEG / PNG を「/」区切りで（空欄＝3種類すべて）
   有効        : 1 / 0（省略時は1）
 
 ファイルを追加したい時は、この表に1行足すだけでよい（拡張性）。
@@ -47,6 +48,7 @@ class MasterEntry:
     match: str = MATCH_EXACT
     scale: float | None = None   # None=自動（用紙に合わせる）、数値=元の大きさの %
     folder: Path | None = None   # None=設定の送信フォルダ
+    kinds: tuple[str, ...] | None = None  # 送る形式（None=PDF/JPEG/PNG すべて）
 
     def matches(self, stem: str) -> bool:
         s = normalize_name(stem)
@@ -55,7 +57,8 @@ class MasterEntry:
     def describe(self) -> str:
         scale = "倍率自動" if self.scale is None else f"倍率{self.scale:g}%"
         how = "" if self.match == MATCH_EXACT else "（前方一致）"
-        return f"{self.size} {self.orientation} {scale}{how}"
+        kinds = "" if not self.kinds else "・" + "/".join(self.kinds) + "のみ"
+        return f"{self.size} {self.orientation} {scale}{how}{kinds}"
 
 
 @dataclass
@@ -147,6 +150,11 @@ def load_master(path: Path) -> Master:
                 problems.append(f"{where}: 有効「{enabled}」は 1/0 以外のため無視")
                 continue
             folder = Path(folder_text) if folder_text else None
+            kinds_text = get("対象形式").upper().replace("JPG", "JPEG").replace("／", "/")
+            kinds = tuple(k.strip() for k in kinds_text.split("/") if k.strip()) or None
+            if kinds and not set(kinds) <= {"PDF", "JPEG", "PNG"}:
+                problems.append(f"{where}: 対象形式「{get('対象形式')}」は PDF/JPEG/PNG の組み合わせで指定してください。無視")
+                continue
             key = (name, match, _norm_folder(folder))
             if key in seen:
                 problems.append(f"{where}: 「{name}」が重複しています。後の行は無視")
@@ -154,5 +162,5 @@ def load_master(path: Path) -> Master:
             seen.add(key)
             if enabled == "0":
                 continue
-            entries.append(MasterEntry(name, size, orient, match, scale, folder))
+            entries.append(MasterEntry(name, size, orient, match, scale, folder, kinds))
     return Master(entries, problems)

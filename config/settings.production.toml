@@ -1,0 +1,32 @@
+# 本番用設定（タスクスケジューラの定期実行で使う）
+# 毎週 火・金 18:00 に、config\master.csv に一致するファイルを1回のFAXにまとめて「一斉2」へ送る。
+# ⚠ このファイルで送信すると社外の複数社に届く。確認だけなら  py -m faxjob run --settings config\settings.production.toml --rehearsal
+
+[folders]
+# ログ・送信履歴・画面の記録は C:\FAX\ログ に保存される
+base_dir = 'C:\FAX'
+# 送るファイルの指定表（このファイルと同じ config フォルダの master.csv）
+master_file = 'master.csv'
+
+[scan]
+stable_wait_seconds = 3
+
+[print]
+mode = 'production'
+printer_name = 'FAX'
+# true の時だけ本番送信できる（false にすると定期実行も送信せずに止まる）
+production_enabled = true
+# 1回に送るページ数の上限（これを超えたら送らない）
+production_max_pages = 30
+
+[fax]
+test_number = '1860528244773'
+# 本番の宛先グループ名（本体宛先表の名前と完全一致。「一斉」とは別）
+group_name = '一斉2'
+dialog_timeout = 60
+
+[render]
+dpi = 200
+margin_mm = 5
+mono_mode = 'text'
+threshold = 160

@@ -15,6 +15,8 @@ class Settings:
     stable_wait_seconds: float = 3.0
     mode: str = "demo"               # demo / test / production
     printer_name: str = ""
+    production_enabled: bool = False  # True の時だけ mode=production で実際に送信できる（本番用設定ファイルで明示）
+    production_max_pages: int = 30    # 本番で1回に送るページ数の上限（誤って大量に送らないため）
     fax_test_number: str = "1860528244773"   # Brother FAXテストサービス（186=番号通知）
     fax_group_name: str = "一斉2"
     fax_dialog_timeout: float = 60.0
@@ -50,6 +52,8 @@ def load_settings(path: Path | None) -> Settings:
     pr = data.get("print", {})
     s.mode = str(pr.get("mode", s.mode))
     s.printer_name = str(pr.get("printer_name", s.printer_name))
+    s.production_enabled = bool(pr.get("production_enabled", s.production_enabled))
+    s.production_max_pages = int(pr.get("production_max_pages", s.production_max_pages))
     if s.mode not in ("demo", "test", "production"):
         raise ValueError(f"print.mode は demo/test/production のどれか: {s.mode}")
     fx = data.get("fax", {})

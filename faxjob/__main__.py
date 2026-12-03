@@ -140,7 +140,7 @@ def _renumber(pages):
     return [replace(p, number=i + 1) for i, p in enumerate(pages)]
 
 
-def _send_fax_combined(args, settings, printer: str, driver: str, results) -> int:
+def _send_fax_combined(args, settings, printer: str, driver: str, results, interactive: bool = True) -> int:
     """該当ファイルをすべて1つのFAX（1回の送信）にまとめる。テストは --rehearsal で送信中止まで。"""
     from datetime import datetime
 
@@ -160,7 +160,12 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results) -> in
 
     pages = _renumber([p for r in files for p in r.pages])
     if not args.rehearsal:
-        probs = fax_request_problems(args.only, len(pages), args.max_pages)
+        if settings.mode == "test":
+            probs = fax_request_problems(args.only, len(pages), args.max_pages)
+        elif len(pages) > settings.production_max_pages:
+            probs = [f"ページ数 {len(pages)} が本番の上限 {settings.production_max_pages} を超えています（設定 print.production_max_pages）"]
+        else:
+            probs = []
         if probs:
             print("\n".join(summary + probs), file=sys.stderr)
             return 3
@@ -191,7 +196,7 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results) -> in
     print(f"送る予定のページ画像: {work.resolve()}")
     if args.rehearsal:
         print("リハーサル：宛先の設定まで行い、最後は「送信中止」を押します（送信しません）。")
-    elif input(f"送信してよければ「{CONFIRM_WORD}」と入力して Enter: ").strip() != CONFIRM_WORD:
+    elif interactive and input(f"送信してよければ「{CONFIRM_WORD}」と入力して Enter: ").strip() != CONFIRM_WORD:
         print("確認の入力が一致しなかったため送信しませんでした。")
         return 1
 
@@ -256,10 +261,12 @@ def cmd_print(args: argparse.Namespace) -> int:
         return 2
     is_fax = looks_like_fax(printer, driver)
     if is_fax:
-        allowed = args.allow_fax and (settings.mode == "test" or (args.rehearsal and settings.mode == "production"))
+        allowed = args.allow_fax and (settings.mode == "test" or (
+            settings.mode == "production" and (args.rehearsal or settings.production_enabled)))
         if not allowed:
             if settings.mode == "production" and not args.rehearsal:
-                reason = "本番（一斉2）への送信は Step 8 まで無効です。宛先選択の確認だけなら --rehearsal を付けてください（送信中止で終わります）。"
+                reason = ("本番（一斉2）への送信は、設定ファイルで print.production_enabled = true の時だけ可能です。"
+                          "宛先選択の確認だけなら --rehearsal を付けてください（送信中止で終わります）。")
             else:
                 reason = "settings.toml の print.mode を test にしたうえで --allow-fax を付けた時だけ出力します。"
             print(f"「{printer}」（ドライバー: {driver}）はFAXドライバーのため出力しません。\n{reason}\n"
@@ -307,6 +314,103 @@ def cmd_print(args: argparse.Namespace) -> int:
         (out_dir / "print_result.txt").write_text(text + "\n", encoding="utf-8")
         print(f"\n結果: {(out_dir / 'print_result.txt').resolve()}")
     return 1 if problems else 0
+
+
+class _Tee:
+    """画面とログファイルの両方に書く（タスクスケジューラから動いた時も記録が残るように）。"""
+
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, s):
+        for st in self.streams:
+            st.write(s)
+            st.flush()
+        return len(s)
+
+    def flush(self):
+        for st in self.streams:
+            st.flush()
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """定期実行用：マスタに一致するファイルをまとめて、本番宛先（一斉2）へ無人で送る。--rehearsal なら送信中止で終える。"""
+    import os
+    import time
+    from datetime import datetime
+
+    settings = load_settings(Path(args.settings) if args.settings else None)
+    log_dir = settings.preview_dir.parent
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = open(log_dir / f"run_{datetime.now():%Y%m%d_%H%M%S}.log", "w", encoding="utf-8")
+    orig_out, orig_err = sys.stdout, sys.stderr
+    sys.stdout = _Tee(orig_out, log_file)
+    sys.stderr = _Tee(orig_err, log_file)
+    try:
+        return _run_body(args, settings, log_dir)
+    finally:
+        sys.stdout, sys.stderr = orig_out, orig_err
+        log_file.close()
+
+
+def _run_body(args, settings, log_dir: Path) -> int:
+    import os
+    import time
+    from datetime import datetime
+
+    print(f"=== FAX定期送信 {datetime.now():%Y-%m-%d %H:%M:%S}（{'リハーサル＝送信しない' if args.rehearsal else '本番送信'}） ===")
+
+    if settings.mode != "production":
+        print(f"設定ファイルの print.mode が production ではありません（{settings.mode}）。送信しません。", file=sys.stderr)
+        return 3
+    if not args.rehearsal and not settings.production_enabled:
+        print("設定ファイルで print.production_enabled = true になっていないため送信しません。", file=sys.stderr)
+        return 3
+    master_path = settings.master_path
+    probs = input_problems(None, master_path)
+    if probs:
+        print("\n".join(probs), file=sys.stderr)
+        return 2
+    if sys.platform != "win32":
+        print("run コマンドは Windows でのみ動きます", file=sys.stderr)
+        return 2
+
+    # 二重起動防止（前回が異常終了して残った古いロックは2時間で無視）
+    lock = log_dir / "run.lock"
+    try:
+        if lock.exists() and time.time() - lock.stat().st_mtime > 2 * 3600:
+            lock.unlink()
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+    except FileExistsError:
+        print(f"別の送信処理が実行中のため終了します（{lock}）", file=sys.stderr)
+        return 4
+    try:
+        from .printer_win import looks_like_fax, printer_driver_name
+
+        printer = settings.printer_name
+        try:
+            driver = printer_driver_name(printer)
+        except Exception as exc:
+            print(f"プリンター「{printer}」が見つかりません: {exc}", file=sys.stderr)
+            _print_installed_printers()
+            return 2
+        if not looks_like_fax(printer, driver):
+            print(f"「{printer}」（{driver}）はFAXドライバーではないため送信しません。", file=sys.stderr)
+            return 3
+        master = load_master(master_path)
+        for p in master.problems:
+            print(f"[マスタ注意] {p}")
+        results = list(_render_all(settings, settings.send_dir, master, True))
+        ns = argparse.Namespace(rehearsal=args.rehearsal, only=None, max_pages=settings.production_max_pages)
+        return _send_fax_combined(ns, settings, printer, driver, results, interactive=False)
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+        print(f"=== 終了 {datetime.now():%Y-%m-%d %H:%M:%S} ===")
 
 
 def cmd_dialog_operator(args: argparse.Namespace) -> int:
@@ -404,6 +508,11 @@ def main(argv: list[str] | None = None) -> int:
     ins.add_argument("--printer", required=True, help='例: "FUJIFILM Apeos C2360 FAX"')
     ins.add_argument("--out", default="out/inspect.txt", help="結果の保存先（既定: out/inspect.txt）")
     ins.set_defaults(func=cmd_inspect)
+
+    rn = sub.add_parser("run", help="定期実行用：一斉2へまとめて無人送信（--rehearsal で送信中止まで）")
+    rn.add_argument("--settings", required=True, help="本番用設定（例 config\\settings.production.toml）")
+    rn.add_argument("--rehearsal", action="store_true", help="宛先の設定まで行い「送信中止」で終える（送信しない）")
+    rn.set_defaults(func=cmd_run)
 
     do = sub.add_parser("dialog-operator", help="（内部用）FAX送信画面を操作する別プロセス")
     do.add_argument("--mode", required=True)

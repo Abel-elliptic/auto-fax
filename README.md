@@ -97,8 +97,13 @@ py -m faxjob print --settings config\settings.test.toml --allow-fax --only 請�
 | 倍率 | `自動` / 数値（例 `135`） | 数値＝元の大きさの何%か（Acrobat のカスタム倍率と同じ）。自動＝用紙に収まる最大 |
 | フォルダ | 例: `G:\マイドライブ\31書類\営業\最新空室情報\共有フォルダ` | 空欄＝設定の送信フォルダ |
 | 有効 | `1` / `0` | 0 の行は使わない |
+| 対象形式 | `PDF` / `JPEG` / `PNG`（`/` 区切り） | 空欄＝3種類すべて |
 
-- 現在の設定：`自社保証会社_マイソク_` で始まるファイルを **A3・横・145%** で送る（上記の共有フォルダ）。
+- 現在の設定（`config/master.csv`）：
+  1. `G:\マイドライブ\31書類\営業\最新空室情報` の **「最新空室情報」で始まるPDF** を **A4・横・100%**
+  2. 同 `\共有フォルダ` の **「自社保証会社_マイソク_」で始まるファイル** を **A3・横・145%**
+  - 送る順番は表の行の順（同じ行の中はファイル名順）。
+- 倍率を数値で指定した行は余白を取らず用紙全体を使う（100%のA4原稿はA4に原寸で載る）。倍率「自動」の行は各辺5mmの余白内に収める。
 - 該当ファイルが複数あれば **1回のFAXにまとめて** 送る。**元のファイルは動かさない**（送った記録は `C:\FAX\ログ\送信履歴.csv`）。
 - 同じ内容でも毎回送る。完全一致の行が前方一致より優先、前方一致どうしは長い方が優先。
 - 倍率を指定して用紙に収まらない場合は、収まる大きさに縮小して注意を表示する。
@@ -116,6 +121,28 @@ py -m faxjob print --settings config\settings.group-rehearsal.toml --allow-fax -
 ```
 
 送る予定のページ画像（page01.png…）・宛先表の画面（screen_address_book.png）・送信開始直前の画面（screen_before_send.png）・経過記録（dialog_log.txt）は `C:\FAX\ログ\fax_gui\日時\` に保存される。
+
+## 定期実行（毎週 火・金 18:00）
+
+本番用設定は `config/settings.production.toml`（宛先「一斉2」、`production_enabled = true`）。
+タスクスケジューラへの登録は次のスクリプトで行う（管理者でなくても可）。実行は**ユーザーがログオンしている時だけ**（送信画面を操作するため）。スリープ中は起こして実行する（「スリープ解除タイマーの許可」＝有効が必要）。予定時刻を逃した場合は後から送らない。
+
+1. まずリハーサル運転で登録（一斉2を選ぶところまで行い「送信中止」＝送信しない）
+
+```
+powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Mode Rehearsal
+powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -RunNow
+```
+
+2. `C:\FAX\ログ\run_日時.log` と `C:\FAX\ログ\fax_gui\日時\` の画像で問題ないことを確認したら、本番で登録し直す
+
+```
+powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Mode Production
+```
+
+- 確認：`-Show`、削除：`-Remove`。曜日・時刻の変更：`-Days Tuesday,Friday -At 18:00`。
+- 手動で同じ処理を動かす：`py -m faxjob run --settings config\settings.production.toml --rehearsal`（`--rehearsal` を外すと本番送信）。
+- 安全装置：二重起動しない／1回の上限30ページ（`production_max_pages`）／`production_enabled = false` にすると送信しない／送信画面の宛先が「一斉2」1件だけでなければ送信中止。
 
 ## 送信画面の自動操作（Windows）
 
