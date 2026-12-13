@@ -87,3 +87,24 @@ def test_write_run_csv_falls_back_when_drive_unavailable(tmp_path):
     assert out == tmp_path / "local" / "FAX送信結果_20261204_180005.csv" and "保存できませんでした" in reason
     text = out.read_text(encoding="utf-8-sig")
     assert "一斉2 (Group) 34 件" in text and "最新空室情報_1204.pdf" in text
+
+
+def test_tee_skips_missing_console(tmp_path):
+    """画面なし（pyw.exe）では sys.stdout が None。ログファイルだけに書けること。"""
+    import io
+    from faxjob.__main__ import _Tee
+    log = io.StringIO()
+    tee = _Tee(None, log)
+    tee.write("記録\n")
+    tee.flush()
+    assert log.getvalue() == "記録\n"
+
+
+def test_run_without_console_still_writes_log(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    s = _settings(tmp_path, "production", False)
+    assert main(["run", "--settings", str(s)]) == 3
+    [log] = list((tmp_path / "FAX" / "ログ").glob("run_*.log"))
+    assert "production_enabled" in log.read_text(encoding="utf-8")

@@ -37,6 +37,7 @@ function Show-Task {
     $i = Get-ScheduledTaskInfo -TaskName $TaskName -TaskPath $TaskPath
     Write-Host ('タスク     : ' + $TaskPath + $TaskName)
     Write-Host ('実行内容   : ' + $t.Actions[0].Execute + ' ' + $t.Actions[0].Arguments)
+    Write-Host ('画面表示   : ' + $(if ($t.Actions[0].Execute -match 'pyw\.exe$') { '出さない（pyw.exe）' } else { '黒い画面が出る（py.exe）→ -Mode で登録し直すと非表示になります' }))
     Write-Host ('作業フォルダ: ' + $t.Actions[0].WorkingDirectory)
     # DaysOfWeek は曜日の合計値（日=1 月=2 火=4 水=8 木=16 金=32 土=64）なので曜日名に直して表示する
     $names = @(@(1, '日'), @(2, '月'), @(4, '火'), @(8, '水'), @(16, '木'), @(32, '金'), @(64, '土'))
@@ -77,8 +78,13 @@ if (-not $Mode) {
     exit 2
 }
 
-$py = (Get-Command py -ErrorAction SilentlyContinue).Source
-if (-not $py) { throw 'py（Python ランチャー）が見つかりません' }
+# 画面（コンソール）を出さずに動かすため pyw.exe を使う（無ければ py.exe）。結果は C:\FAX\ログ と結果CSVで確認する
+$py = (Get-Command pyw -ErrorAction SilentlyContinue).Source
+if (-not $py) {
+    $py = (Get-Command py -ErrorAction SilentlyContinue).Source
+    if ($py) { Write-Host '⚠ pyw.exe が見つからないため py.exe で登録します（実行中は黒い画面が出ます）。' -ForegroundColor Yellow }
+}
+if (-not $py) { throw 'Python ランチャー（pyw / py）が見つかりません' }
 if (-not (Test-Path -LiteralPath (Join-Path $Repo $Settings))) { throw ('設定ファイルがありません: ' + (Join-Path $Repo $Settings)) }
 
 # スリープ解除タイマーの設定を確認（変更はしない）

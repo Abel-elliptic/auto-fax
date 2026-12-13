@@ -337,7 +337,8 @@ class _Tee:
     """画面とログファイルの両方に書く（タスクスケジューラから動いた時も記録が残るように）。"""
 
     def __init__(self, *streams):
-        self.streams = streams
+        # 画面なし（pyw.exe）で動くと sys.stdout / sys.stderr が None になるため、None は除いてログだけに書く
+        self.streams = [s for s in streams if s is not None]
 
     def write(self, s):
         for st in self.streams:
@@ -368,8 +369,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         return _run_body(args, settings, log_dir, report)
     except Exception as exc:
+        import traceback
+
         report["outcome"] = f"エラーで終了: {type(exc).__name__}: {exc}"
-        raise
+        traceback.print_exc()   # 画面なしで動いている時もログファイルに詳細を残す
+        return 1
     finally:
         _save_run_csv(settings, log_dir, report)
         sys.stdout, sys.stderr = orig_out, orig_err
