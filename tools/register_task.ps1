@@ -10,6 +10,9 @@
       powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Show
       powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -RunNow
       powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Remove
+    定期実行を一時的に止める / 再開する（登録内容はそのまま）:
+      powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Off
+      powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -On
 
   曜日・時刻を変える例: -Days Tuesday,Friday -At 18:00
   実行は「ユーザーがログオンしている時」だけ（FAXドライバーの送信画面を操作するため）。
@@ -23,7 +26,9 @@ param(
     [string]$Settings = 'config\settings.production.toml',
     [switch]$Show,
     [switch]$RunNow,
-    [switch]$Remove
+    [switch]$Remove,
+    [switch]$Off,
+    [switch]$On
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +41,7 @@ function Show-Task {
     if (-not $t) { Write-Host '登録されていません。'; return }
     $i = Get-ScheduledTaskInfo -TaskName $TaskName -TaskPath $TaskPath
     Write-Host ('タスク     : ' + $TaskPath + $TaskName)
+    Write-Host ('オン/オフ  : ' + $(if ($t.State -eq 'Disabled') { 'オフ（定期実行しない）' } else { 'オン（定期実行する）' }))
     Write-Host ('実行内容   : ' + $t.Actions[0].Execute + ' ' + $t.Actions[0].Arguments)
     Write-Host ('画面表示   : ' + $(if ($t.Actions[0].Execute -match 'pyw\.exe$') { '出さない（pyw.exe）' } else { '黒い画面が出る（py.exe）→ -Mode で登録し直すと非表示になります' }))
     Write-Host ('作業フォルダ: ' + $t.Actions[0].WorkingDirectory)
@@ -58,6 +64,22 @@ function Show-Task {
 }
 
 if ($Show) { Show-Task; exit 0 }
+
+if ($Off -or $On) {
+    if (-not (Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue)) {
+        Write-Host '登録されていません。先に -Mode Production で登録してください。' -ForegroundColor Yellow
+        exit 2
+    }
+    if ($Off) {
+        Disable-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath | Out-Null
+        Write-Host '定期実行をオフにしました（登録内容は残っています。-On で再開）。' -ForegroundColor Green
+    } else {
+        Enable-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath | Out-Null
+        Write-Host '定期実行をオンにしました。' -ForegroundColor Green
+    }
+    Show-Task
+    exit 0
+}
 
 if ($Remove) {
     if (Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue) {

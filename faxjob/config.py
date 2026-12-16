@@ -21,6 +21,7 @@ class Settings:
     fax_test_number: str = "1860528244773"   # Brother FAXテストサービス（186=番号通知）
     fax_group_name: str = "一斉2"
     fax_dialog_timeout: float = 60.0
+    fax_queue_timeout: float = 900.0       # 送信後、PCの印刷キューから複合機へ渡し終わるのを待つ秒数
     render: RenderOptions = field(default_factory=RenderOptions)
 
     @property
@@ -64,6 +65,7 @@ def load_settings(path: Path | None) -> Settings:
     s.fax_test_number = str(fx.get("test_number", s.fax_test_number))
     s.fax_group_name = str(fx.get("group_name", s.fax_group_name))
     s.fax_dialog_timeout = float(fx.get("dialog_timeout", s.fax_dialog_timeout))
+    s.fax_queue_timeout = float(fx.get("queue_timeout", s.fax_queue_timeout))
     r = data.get("render", {})
     opt = s.render
     opt.dpi = int(r.get("dpi", opt.dpi))

@@ -151,7 +151,7 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
     report = report if report is not None else {}
 
     from . import history
-    from .printer_win import CONFIRM_WORD, fax_request_problems, print_pages
+    from .printer_win import CONFIRM_WORD, fax_request_problems, print_pages, watch_job
 
     summary: list[str] = [f"プリンター: {printer}（ドライバー: {driver}）", ""]
     files = [r for r in results if r.pages]
@@ -218,13 +218,28 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
     proc, result_path, log_path = _start_dialog_process(settings, args.rehearsal, key, work)
     print("送信画面が出たら自動で操作します（画面には触らないでください）。"
           f"{settings.fax_dialog_timeout:.0f}秒たっても操作されない場合は「送信中止」を押してください。")
+    job: dict = {}
     try:
-        print_pages(printer, pages, doc_name, settings.render.margin_mm, None)
+        print_pages(printer, pages, doc_name, settings.render.margin_mm, None, job=job)
         print_error = ""
     except Exception as exc:  # 送信中止を押した場合もここに来る
         print_error = str(exc)
     gui = _read_dialog_result(proc, result_path, log_path, settings.fax_dialog_timeout + 120)
     summary += [f"    {line}" for line in gui.log]
+
+    # 送信開始のあと、PCの印刷キューから複合機へ渡し終わるまで見守る（スリープ防止中に行う）
+    queue_state, queue_detail = "", ""
+    if gui.sent and not gui.error and not print_error and not args.rehearsal:
+        if job.get("id"):
+            print(f"印刷キューのジョブ {job['id']} が複合機へ渡し終わるのを待ちます（最大{settings.fax_queue_timeout:.0f}秒）…")
+            try:
+                queue_state, queue_detail = watch_job(printer, int(job["id"]), settings.fax_queue_timeout)
+            except Exception as exc:
+                queue_state, queue_detail = "unknown", f"印刷キューを確認できません: {exc}"
+        else:
+            queue_state, queue_detail = "unknown", "印刷キューのジョブ番号が取れませんでした"
+        summary.append(f"    印刷キュー: {queue_detail}")
+        report["queue"] = queue_detail
 
     hist_files = [(str(r.candidate.path), len(r.pages), r.candidate.sha256) for r in files]
     hist_path = settings.preview_dir.parent / "送信履歴.csv"
@@ -236,8 +251,12 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
         outcome, rc = "送信していません: 送信画面が出ませんでした", 1
     elif print_error:
         outcome, rc = f"送信開始は押したが、印刷処理でエラー: {print_error}", 1
+    elif queue_state == "done":
+        outcome, rc = "複合機へ渡し終えた（PCの印刷キューから消えた）。各宛先に届いたかは複合機のジョブ履歴で確認", 0
+    elif queue_state in ("bad", "timeout"):
+        outcome, rc = f"未完了: 送信開始は押したが、複合機へ渡せていない可能性（{queue_detail}）", 1
     else:
-        outcome, rc = "FAXドライバーへの投入まで完了（実際に送れたかは複合機の記録で確認）", 0
+        outcome, rc = f"要確認: 送信開始は押したが、複合機へ渡したか確認できない（{queue_detail}）", 1
     report["outcome"] = outcome
     report["dest_detail"] = gui.dest_detail
     summary += ["", f"結果: {outcome}", f"送る予定のページ画像と画面の画像: {work.resolve()}"]
@@ -407,6 +426,30 @@ def _run_body(args, settings, log_dir: Path, report: dict) -> int:
         return _run_steps(args, settings, log_dir, report)
     finally:
         _keep_awake(False)
+
+
+def cmd_queue(args) -> int:
+    """FAXプリンターの印刷キューにたまっているジョブを表示する（読み取りのみ）。"""
+    from .printer_win import job_status_text, list_queue
+
+    settings = load_settings(Path(args.settings) if args.settings else None)
+    printer = args.printer or settings.printer_name
+    try:
+        jobs = list_queue(printer)
+    except Exception as exc:
+        print(f"プリンター「{printer}」の印刷キューを読めません: {exc}", file=sys.stderr)
+        return 1
+    print(f"プリンター「{printer}」の印刷キュー（読み取りのみ）")
+    if not jobs:
+        print("  ジョブはありません（たまっている送信はありません）")
+        return 0
+    for j in jobs:
+        sub = j.get("Submitted")
+        print(f"  ジョブ{j.get('JobId')}: {j.get('pDocument')}  受付 {sub}  "
+              f"{j.get('PagesPrinted', '?')}/{j.get('TotalPages', '?')}ページ  "
+              f"状態: {job_status_text(int(j.get('Status') or 0), str(j.get('pStatus') or ''))}")
+    print(f"{len(jobs)}件のジョブが残っています。複合機へ渡せていない可能性があります。")
+    return 2
 
 
 def _keep_awake(on: bool) -> None:
@@ -587,6 +630,11 @@ def main(argv: list[str] | None = None) -> int:
     ins.add_argument("--printer", required=True, help='例: "FUJIFILM Apeos C2360 FAX"')
     ins.add_argument("--out", default="out/inspect.txt", help="結果の保存先（既定: out/inspect.txt）")
     ins.set_defaults(func=cmd_inspect)
+
+    qu = sub.add_parser("queue", help="FAXプリンターの印刷キューにたまっているジョブを表示する（読み取りのみ）")
+    qu.add_argument("--settings", default=None)
+    qu.add_argument("--printer", default=None)
+    qu.set_defaults(func=cmd_queue)
 
     rn = sub.add_parser("run", help="定期実行用：一斉2へまとめて無人送信（--rehearsal で送信中止まで）")
     rn.add_argument("--settings", required=True, help="本番用設定（例 config\\settings.production.toml）")

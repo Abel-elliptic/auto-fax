@@ -152,10 +152,12 @@ def _geometry(hdc) -> DeviceGeometry:
 
 
 def print_pages(printer: str, pages: list[RenderedPage], doc_name: str,
-                margin_mm: float, output_file: Path | None = None) -> list[PageResult]:
+                margin_mm: float, output_file: Path | None = None,
+                job: dict | None = None) -> list[PageResult]:
     """1ファイル分のページを1つの印刷ジョブとして出力する。
 
     output_file を指定すると、出力先をファイルにする（Microsoft Print to PDF で保存ダイアログを出さないため）。
+    job を渡すと、印刷キュー上のジョブ番号を job["id"] に入れる（送信後にキューを見守るため）。
     """
     import win32gui
     import win32print
@@ -169,7 +171,9 @@ def print_pages(printer: str, pages: list[RenderedPage], doc_name: str,
     if not hdc:
         raise PrinterError(f"プリンター「{printer}」を開けません")
     try:
-        win32print.StartDoc(hdc, (doc_name, str(output_file) if output_file else None, None, 0))
+        job_id = win32print.StartDoc(hdc, (doc_name, str(output_file) if output_file else None, None, 0))
+        if job is not None:
+            job["id"] = job_id
         try:
             for page in pages:
                 if page.paper != current:
@@ -188,6 +192,98 @@ def print_pages(printer: str, pages: list[RenderedPage], doc_name: str,
     finally:
         win32gui.DeleteDC(hdc)
     return results
+
+
+# ---- 印刷キューの見守り（Windows の印刷キューから複合機へ渡し終えたか） ----
+# JOB_INFO_1 の Status ビット（Microsoft の JOB_INFO_1 構造体の説明による）
+JOB_STATUS_NAMES = {
+    0x1: "一時停止", 0x2: "エラー", 0x4: "削除中", 0x8: "スプール中", 0x10: "転送中",
+    0x20: "オフライン", 0x40: "用紙切れ", 0x80: "転送済み", 0x100: "削除済み",
+    0x200: "ブロック", 0x400: "ユーザーの操作が必要", 0x800: "再開", 0x1000: "完了", 0x2000: "保持",
+}
+JOB_DONE_BITS = 0x80 | 0x1000                      # 転送済み・完了
+JOB_BAD_BITS = 0x1 | 0x2 | 0x20 | 0x40 | 0x100 | 0x200 | 0x400
+
+
+def job_status_text(status: int, extra: str = "") -> str:
+    names = [n for bit, n in JOB_STATUS_NAMES.items() if status & bit]
+    text = "・".join(names) if names else "待機中"
+    return f"{text}（{extra}）" if extra else text
+
+
+def classify_job(info: dict | None) -> str:
+    """ジョブ情報から 'done'（キューから消えた・転送済み）/'bad'（エラー等）/'wait'（まだ途中）を返す。"""
+    if info is None:
+        return "done"
+    st = int(info.get("Status") or 0)
+    if st & JOB_BAD_BITS:
+        return "bad"
+    if st & JOB_DONE_BITS:
+        return "done"
+    return "wait"
+
+
+def _get_job(printer: str, job_id: int) -> dict | None:
+    """ジョブ情報を返す。キューに無い（＝複合機へ渡し終えて消えた）ときは None。"""
+    import pywintypes
+    import win32print
+
+    h = win32print.OpenPrinter(printer)
+    try:
+        try:
+            return win32print.GetJob(h, job_id, 1)
+        except pywintypes.error as exc:
+            if exc.winerror == 87:  # ERROR_INVALID_PARAMETER：そのジョブ番号はもう無い
+                return None
+            raise
+    finally:
+        win32print.ClosePrinter(h)
+
+
+def watch_job(printer: str, job_id: int, timeout: float, poll: float = 3.0,
+              get_job=None, sleep=None, clock=None) -> tuple[str, str]:
+    """印刷キューのジョブが複合機へ渡し終わるまで待つ。(結果, 説明) を返す。
+
+    結果: 'done' = キューから消えた／転送済み、'bad' = エラー・一時停止など、'timeout' = 時間内に終わらない。
+    ※ここで分かるのは「PCから複合機へデータを渡し終えたか」まで。各宛先に届いたかは複合機の記録で確認する。
+    """
+    import time
+
+    get_job = get_job or _get_job
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    end = clock() + timeout
+    last = ""
+    bad_since = None
+    while True:
+        info = get_job(printer, job_id)
+        state = classify_job(info)
+        if info is None:
+            return "done", "PCの印刷キューから消えました（複合機へ渡し終えた）"
+        last = job_status_text(int(info.get("Status") or 0), str(info.get("pStatus") or ""))
+        pages = f"{info.get('PagesPrinted', '?')}/{info.get('TotalPages', '?')}ページ"
+        if state == "done":
+            return "done", f"状態: {last}、{pages}"
+        if state == "bad":
+            bad_since = bad_since if bad_since is not None else clock()
+            if clock() - bad_since >= 30:  # 一時的なエラー表示で即失敗にしない
+                return "bad", f"状態: {last}、{pages}"
+        else:
+            bad_since = None
+        if clock() >= end:
+            return "timeout", f"{timeout:.0f}秒たってもPCの印刷キューに残っています（状態: {last}、{pages}）"
+        sleep(poll)
+
+
+def list_queue(printer: str) -> list[dict]:
+    """プリンターの印刷キューにあるジョブの一覧（読み取りのみ）。"""
+    import win32print
+
+    h = win32print.OpenPrinter(printer)
+    try:
+        return list(win32print.EnumJobs(h, 0, 999, 1))
+    finally:
+        win32print.ClosePrinter(h)
 
 
 # ---- 調査（inspect）: 印刷ジョブを作らずにドライバーの対応状況を読む ----
