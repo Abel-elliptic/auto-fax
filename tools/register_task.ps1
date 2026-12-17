@@ -1,5 +1,5 @@
 ﻿<#
-  FAX定期送信をタスクスケジューラに登録する（毎週 火・金 18:00、スリープから起こして実行）
+  FAX定期送信をタスクスケジューラに登録する（毎週 火・金 17:00、スリープから起こして実行）
 
   使い方（PowerShell。管理者でなくても可）:
     リハーサル運転（一斉2を選ぶところまで行い「送信中止」＝送信しない）で登録:
@@ -14,7 +14,7 @@
       powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Off
       powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -On
 
-  曜日・時刻を変える例: -Days Tuesday,Friday -At 18:00
+  曜日・時刻を変える例: -Days Tuesday,Friday -At 17:00
   実行は「ユーザーがログオンしている時」だけ（FAXドライバーの送信画面を操作するため）。
   スリープから起こすには「スリープ解除タイマーの許可（電源に接続）＝有効」が必要（README 参照）。
 #>
@@ -22,7 +22,7 @@ param(
     [ValidateSet('Production', 'Rehearsal')]
     [string]$Mode,
     [string[]]$Days = @('Tuesday', 'Friday'),
-    [string]$At = '18:00',
+    [string]$At = '17:00',
     [string]$Settings = 'config\settings.production.toml',
     [switch]$Show,
     [switch]$RunNow,

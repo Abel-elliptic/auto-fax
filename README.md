@@ -3,7 +3,7 @@
 Windows 11 PC から富士フイルムBI複合機 Apeos C2360 のダイレクトファクス機能を使い、
 指定フォルダのPDF/JPEG/PNGを定期的にFAX送信するツール。
 
-- 現在の運用：毎週 火・金 18:00 に宛先表のグループ「一斉2」へ送信（どのファイルをどう送るかは `config/master.csv`）
+- 現在の運用：毎週 火・金 17:00 に宛先表のグループ「一斉2」へ送信（どのファイルをどう送るかは `config/master.csv`）
 - 設計: [docs/設計プラン.md](docs/設計プラン.md)
 - ⚠ 宛先グループ「一斉2」は社外の複数社に届くため、テストでは使わないこと（リハーサルは「送信中止」で終わる）。
 
@@ -157,7 +157,7 @@ py -m faxjob print --settings config\settings.group-rehearsal.toml --allow-fax -
 
 送る予定のページ画像（page01.png…）・宛先表の画面（screen_address_book.png）・送信開始直前の画面（screen_before_send.png）・経過記録（dialog_log.txt）は `C:\FAX\ログ\fax_gui\日時\` に保存される。
 
-## 定期実行（毎週 火・金 18:00）
+## 定期実行（毎週 火・金 17:00）
 
 本番用設定は `config/settings.production.toml`（宛先「一斉2」、`production_enabled = true`）。
 タスクスケジューラへの登録は次のスクリプトで行う（管理者でなくても可）。実行は**ユーザーがログオンしている時だけ**（送信画面を操作するため）。スリープ中は起こして実行する（「スリープ解除タイマーの許可」＝有効が必要）。予定時刻を逃した場合は後から送らない。
@@ -175,7 +175,7 @@ powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -RunNow
 powershell -ExecutionPolicy Bypass -File tools\register_task.ps1 -Mode Production
 ```
 
-- 確認：`-Show`、削除：`-Remove`。曜日・時刻の変更：`-Days Tuesday,Friday -At 18:00`。
+- 確認：`-Show`、削除：`-Remove`。曜日・時刻の変更：`-Days Tuesday,Friday -At 17:00`。
 - 定期実行は `pyw.exe`（画面を出さないPython）で起動するため、黒い画面（コンソール）は出ない。記録は `C:\FAX\ログ\run_日時.log` と結果CSVで確認する。FAXドライバーの送信画面だけは数秒表示されて自動で閉じる。
 - **実行ごとの結果CSV**：`G:\マイドライブ\31書類\営業\最新空室情報\FAX送信ログ\FAX送信結果_日時.csv` に毎回新しく保存（設定 `log.result_csv_dir`）。列は 実行日時・区分（本番/リハーサル）・結果・宛先・宛先の詳細（例「一斉2 (Group) 34 件」）・ファイル・用紙・倍率の指定・ページ数・SHA-256・備考。途中で止まった場合も理由を書いて保存する。ドライブに保存できない時は `C:\FAX\ログ\結果CSV` に保存。
   - ⚠ 「結果」はPC側で分かる範囲（＝FAXドライバーへの投入まで完了か）。相手に実際に届いたかは複合機の記録（通信管理レポート、または管理者設定の「ジョブ終了時のメール通知」「簡易ログ転送」）で確認する。
