@@ -23,6 +23,15 @@ PowerShell で auto-fax のフォルダに移動してから実行する（管�
 
 ## 送信できたかの確認
 
+### テスト原稿で動作確認（Brother FAXテストサービスへ送る。一斉2には送らない）
+
+業務ファイルではなく、テスト原稿 `samples/FAXテスト/FAXテスト.pdf`（A4縦1ページ）を送る。
+
+```
+py -m faxjob print --settings config\settings.test.toml --allow-fax --input samples\FAXテスト --master samples\master_faxtest.csv --only FAXテスト.pdf
+```
+
+
 - 実行のたびに結果CSVを `G:\マイドライブ\31書類\営業\最新空室情報\FAX送信ログ` に保存する。
   「印刷キュー」列に、PCの印刷キューから複合機へ渡し終えたかを記録する。
 - PC側で分かるのは「複合機へ渡し終えたか」まで。各宛先に届いたかは複合機のジョブ履歴で確認する。
