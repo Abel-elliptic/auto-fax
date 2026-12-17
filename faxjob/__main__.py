@@ -215,6 +215,12 @@ def _send_fax_combined(args, settings, printer: str, driver: str, results, inter
         report["outcome"] = "送信していません: 確認の入力が一致しませんでした"
         return 1
 
+    delay = int(getattr(args, "delay", 0) or 0)
+    if delay > 0:
+        import time
+
+        print(f"{delay}秒待ってから送信します（この間に Win+L でロックし、席を離れた状態を再現できます）")
+        time.sleep(delay)
     proc, result_path, log_path = _start_dialog_process(settings, args.rehearsal, key, work)
     print("送信画面が出たら自動で操作します（画面には触らないでください）。"
           f"{settings.fax_dialog_timeout:.0f}秒たっても操作されない場合は「送信中止」を押してください。")
@@ -315,7 +321,12 @@ def cmd_print(args: argparse.Namespace) -> int:
         print(f"[マスタ注意] {p}")
     results = list(_render_all(settings, src, master, args.stable_check, args.only))
     if is_fax:
-        return _send_fax_combined(args, settings, printer, driver, results)
+        # 定期実行と同じく、送信が終わるまでスリープさせない（画面は点けない）
+        _keep_awake(True)
+        try:
+            return _send_fax_combined(args, settings, printer, driver, results)
+        finally:
+            _keep_awake(False)
 
     is_pdf_printer = printer.lower() == "microsoft print to pdf"
     out_dir = Path(args.output_dir) if args.output_dir else settings.preview_dir.parent / "print_test"
@@ -623,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--rehearsal", action="store_true",
                     help="FAXの送信画面で宛先の設定まで自動で行い、最後は「送信中止」を押す（送信しない）")
     pr.add_argument("--max-pages", type=int, default=3, help="FAXへ出力するときのページ数上限（既定: 3）")
+    pr.add_argument("--delay", type=int, default=0, help="「送信」と入力したあと、この秒数待ってから送る（ロック中の動作確認用）")
     pr.add_argument("--allow-fax", action="store_true", help="FAXドライバーへの出力を許可する（settings.toml の print.mode が test の時のみ有効）")
     pr.set_defaults(func=cmd_print)
 
